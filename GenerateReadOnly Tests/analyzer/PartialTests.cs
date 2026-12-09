@@ -124,4 +124,15 @@ internal class PartialTests {
         """,
         Rules.InvalidConstAttributeUsage);
   }
+
+  [Test]
+  public void TestRuleDiagnosticIdsUseGroPrefix() {
+    Assert.AreEqual("GRO001", Rules.TypeMustBePartial.Id);
+    Assert.AreEqual("GRO002", Rules.ParentTypeMustBePartial.Id);
+    Assert.AreEqual("GRO003", Rules.Exception.Id);
+    Assert.AreEqual("GRO004", Rules.UnsupportedTargetType.Id);
+    Assert.AreEqual("GRO005", Rules.UnsafeReadOnlyCast.Id);
+    Assert.AreEqual("GRO006", Rules.ReadOnlyInterfaceNameCollision.Id);
+    Assert.AreEqual("GRO007", Rules.InvalidConstAttributeUsage.Id);
+  }
 }

@@ -263,6 +263,18 @@ internal sealed class RoContainerBuilder {
               continue;
             }
 
+            // For concrete/struct types, a base [GenerateReadOnly] class
+            // already implements its own IReadOnly* interface. Re-emitting
+            // it here would dispatch to shadowed (`new`) members on the
+            // derived class.
+            if (!isInterface &&
+                !ifaceMember.DeclaringContainer.IsInterface() &&
+                !SymbolEqualityComparer.Default.Equals(
+                    ifaceMember.DeclaringContainer,
+                    typeSymbol)) {
+              continue;
+            }
+
             explicitImplementations.Add(
                 CreateImplementationEntry_(ifaceMember, targetMember));
           }
@@ -1044,14 +1056,33 @@ internal sealed class RoContainerBuilder {
 
   public static IEnumerable<INamedTypeSymbol> GetDirectBaseTypeAndInterfaces(
       INamedTypeSymbol symbol) {
-    var baseType = symbol.BaseType;
-    if (IsValidParentType(symbol, baseType)) {
-      yield return baseType!;
+    var baseType = FindEffectiveBaseType_(symbol);
+    if (baseType != null) {
+      yield return baseType;
     }
 
     foreach (var iface in symbol.Interfaces.Where(i => IsValidParentType(symbol, i))) {
       yield return iface;
     }
+  }
+
+  private static INamedTypeSymbol? FindEffectiveBaseType_(
+      INamedTypeSymbol symbol) {
+    var directBase = symbol.BaseType;
+    if (!IsValidParentType(symbol, directBase)) {
+      return null;
+    }
+
+    for (var cursor = directBase;
+         cursor != null && IsValidParentType(symbol, cursor);
+         cursor = cursor.BaseType) {
+      if (cursor.HasAttribute<GenerateReadOnlyAttribute>() ||
+          IsTypeAlreadyConst(cursor)) {
+        return cursor;
+      }
+    }
+
+    return directBase;
   }
 
   public static bool IsValidParentType(

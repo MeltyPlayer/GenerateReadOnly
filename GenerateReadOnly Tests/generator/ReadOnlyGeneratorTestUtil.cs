@@ -41,6 +41,54 @@ internal static class ReadOnlyGeneratorTestUtil {
         actual);
   }
 
+  public static GeneratorDriverRunResult AssertCompilesWithGenerated(
+      string src,
+      bool allowWarnings = true) {
+    var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+    var syntaxTree = CSharpSyntaxTree.ParseText(src, parseOptions);
+    var compilation = Compilation
+        .Clone()
+        .WithOptions(new CSharpCompilationOptions(
+                         OutputKind.DynamicallyLinkedLibrary,
+                         nullableContextOptions: NullableContextOptions.Enable))
+        .AddSyntaxTrees(syntaxTree);
+
+    var driver = CSharpGeneratorDriver.Create(
+        [new ReadOnlyTypeGenerator().AsSourceGenerator()],
+        parseOptions: parseOptions);
+    var updatedDriver = driver.RunGeneratorsAndUpdateCompilation(
+        compilation,
+        out var outputCompilation,
+        out var generatorDiagnostics);
+
+    var genErrors = generatorDiagnostics
+        .Where(d => d.Severity == DiagnosticSeverity.Error)
+        .ToArray();
+    Assert.IsEmpty(
+        genErrors,
+        "Generator errors:\n" +
+        string.Join("\n", genErrors.Select(d => d.ToString())));
+
+    var compileDiagnostics = outputCompilation
+        .GetDiagnostics()
+        .Where(d => d.Severity == DiagnosticSeverity.Error ||
+                    (!allowWarnings && d.Severity == DiagnosticSeverity.Warning))
+        .ToArray();
+    Assert.IsEmpty(
+        compileDiagnostics,
+        "Compilation diagnostics:\n" +
+        string.Join("\n", compileDiagnostics.Select(d => d.ToString())));
+
+    return updatedDriver.GetRunResult();
+  }
+
+  public static void AssertGeneratedAndCompiles(
+      string src,
+      params string[] expected) {
+    AssertGenerated(src, expected);
+    AssertCompilesWithGenerated(src);
+  }
+
   public static void AssertDiagnostics(
       string src,
       params DiagnosticDescriptor[] expected)

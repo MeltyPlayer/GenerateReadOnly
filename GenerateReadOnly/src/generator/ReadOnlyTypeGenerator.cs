@@ -131,10 +131,13 @@ public class ReadOnlyTypeGenerator
                   .GetGenericParametersWithVarianceForReadOnlyVersion(
                       underlyingConstSymbols);
 
+              var isExternallyVisible = typeSymbol.IsExternallyVisible();
               var parentConstNames =
                   RoContainerBuilder.GetDirectBaseTypeAndInterfaces(typeSymbol)
-                      .Where(i => i.HasAttribute<GenerateReadOnlyAttribute>() ||
-                                  RoContainerBuilder.IsTypeAlreadyConst(i))
+                      .Where(i => (i.HasAttribute<GenerateReadOnlyAttribute>() ||
+                                   RoContainerBuilder.IsTypeAlreadyConst(i)) &&
+                                  (!isExternallyVisible ||
+                                   i.IsExternallyVisible()))
                       .Select(i => typeSymbol
                                   .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
                                       i,
@@ -278,7 +281,7 @@ public class ReadOnlyTypeGenerator
       IRoMember member,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax) {
-    sw.Write(SymbolTypeUtil.AccessibilityToModifier(
+    sw.Write(SymbolTypeUtil.InterfaceMemberAccessibilityModifier(
                  typeSymbol.DeclaredAccessibility))
       .Write(" ");
     if (member.RequiresNewModifier) {

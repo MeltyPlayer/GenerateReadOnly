@@ -85,19 +85,21 @@ internal sealed class RoContainerBuilder(
     var declaredMembers = GetDeclaredInstanceMembers_(typeSymbol).ToArray();
 
     // 1. Build ReadOnlyContainer (IReadOnlySelf)
+    var isExternallyVisible = typeSymbol.IsExternallyVisible();
     var readOnlyParentContainers = new List<IRoContainer>();
     foreach (var (parentSymbol, parentModel) in directParents.Zip(
                  parentModels,
                  (s, m) => (s, m))) {
-      if (parentSymbol.HasAttribute<GenerateReadOnlyAttribute>() ||
-          IsTypeAlreadyConst(parentSymbol)) {
+      if ((parentSymbol.HasAttribute<GenerateReadOnlyAttribute>() ||
+           IsTypeAlreadyConst(parentSymbol)) &&
+          (!isExternallyVisible || parentSymbol.IsExternallyVisible())) {
         readOnlyParentContainers.Add(parentModel.ReadOnlyContainer);
       }
     }
 
     var readOnlyExplicitMembers =
         declaredMembers
-            .WhereApplicableForConst()
+            .WhereApplicableForConst(typeSymbol)
             .Select(m => CreateRoMember_(m, typeSymbol, isReadOnlyInterface: true, requiresNew: false))
             .ToArray();
 
@@ -303,7 +305,7 @@ internal sealed class RoContainerBuilder(
         []);
 
     var roMembers = members
-        .Where(m => m.UnderlyingSymbol.IsApplicableForConst())
+        .Where(m => m.UnderlyingSymbol.IsApplicableForConst(parent))
         .Select(m => CreateRoMember_(m.UnderlyingSymbol, parent, isReadOnlyInterface: true, requiresNew: false))
         .ToArray();
     var roContainer = new RoContainer(

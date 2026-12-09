@@ -11,8 +11,9 @@ namespace readOnly.generator;
 internal static class MembersUtil {
   public static IEnumerable<ISymbol> ParseMembers(
       this INamedTypeSymbol typeSymbol)
-    => FilterMembers_(TypeInfoParser
-                      .ParseMembers(typeSymbol));
+    => FilterMembers_(
+        TypeInfoParser.ParseMembers(typeSymbol),
+        typeSymbol);
 
   public static IEnumerable<ISymbol> ParseMembersDeclaredOnly(
       this INamedTypeSymbol typeSymbol)
@@ -20,11 +21,14 @@ internal static class MembersUtil {
         typeSymbol
             .GetMembers()
             .Where(m => !m.IsStatic && !m.Name.Contains("k__BackingField"))
-            .Select(m => (TypeInfoParser.ParseMember(m), m)));
+            .Select(m => (TypeInfoParser.ParseMember(m), m)),
+        typeSymbol);
 
   private static IEnumerable<ISymbol> FilterMembers_(
       IEnumerable<(TypeInfoParser.ParseStatus parseStatus, ISymbol memberSymbol)>
-          parsedMembers) {
+          parsedMembers,
+      INamedTypeSymbol ownerType) {
+    var allowInternal = !ownerType.IsExternallyVisible();
     return parsedMembers
            .Where(parsedMember => {
                     var (parseStatus, memberSymbol) = parsedMember;
@@ -34,9 +38,9 @@ internal static class MembersUtil {
                       return false;
                     }
 
-                    if (memberSymbol.DeclaredAccessibility is not (
-                        Accessibility.Public
-                        or Accessibility.Internal)) {
+                    if (!IsAccessible_(
+                            memberSymbol.DeclaredAccessibility,
+                            allowInternal)) {
                       return false;
                     }
 
@@ -56,12 +60,16 @@ internal static class MembersUtil {
   }
 
   public static IEnumerable<ISymbol> WhereApplicableForConst(
-      this IEnumerable<ISymbol> enumerable)
-    => enumerable.Where(IsApplicableForConst);
+      this IEnumerable<ISymbol> enumerable,
+      INamedTypeSymbol? ownerType = null)
+    => enumerable.Where(e => e.IsApplicableForConst(ownerType));
 
-  public static bool IsApplicableForConst(this ISymbol e) {
-    if (e is IPropertySymbol { GetMethod: { } }) {
-      return true;
+  public static bool IsApplicableForConst(
+      this ISymbol e,
+      INamedTypeSymbol? ownerType = null) {
+    if (e is IPropertySymbol { GetMethod: { } getMethod }) {
+      var allowInternal = ownerType != null && !ownerType.IsExternallyVisible();
+      return IsAccessible_(getMethod.DeclaredAccessibility, allowInternal);
     }
 
     if (e is IMethodSymbol methodSymbol &&
@@ -71,4 +79,10 @@ internal static class MembersUtil {
 
     return false;
   }
+
+  private static bool IsAccessible_(
+      Accessibility accessibility,
+      bool allowInternal)
+    => accessibility == Accessibility.Public ||
+       (allowInternal && accessibility == Accessibility.Internal);
 }

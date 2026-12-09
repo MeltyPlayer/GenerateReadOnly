@@ -807,7 +807,7 @@ internal static class ReadOnlyConversionBuilder {
     TypeParameterSymbolVarianceSet? readOnlyVariance = null;
     if (genericType.HasAttribute<GenerateReadOnlyAttribute>()) {
       var orig = genericType.OriginalDefinition;
-      var constMembers = orig.ParseMembers().WhereApplicableForConst().ToArray();
+      var constMembers = orig.ParseMembers().WhereApplicableForConst(orig).ToArray();
       var parentTypes = types.RoContainerBuilder
           .GetDirectBaseTypeAndInterfaces(orig)
           .Where(i => i.HasAttribute<GenerateReadOnlyAttribute>() ||

@@ -107,15 +107,40 @@ public static class SymbolTypeUtil {
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static string AccessibilityToModifier(Accessibility accessibility)
     => accessibility switch {
-        Accessibility.Private   => "private",
-        Accessibility.Protected => "protected",
-        Accessibility.Internal  => "internal",
-        Accessibility.Public    => "public",
+        Accessibility.Private              => "private",
+        Accessibility.Protected            => "protected",
+        Accessibility.Internal             => "internal",
+        Accessibility.ProtectedOrInternal  => "protected internal",
+        Accessibility.ProtectedAndInternal => "private protected",
+        Accessibility.Public               => "public",
         _ => throw new ArgumentOutOfRangeException(
             nameof(accessibility),
             accessibility,
             null)
     };
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static string InterfaceMemberAccessibilityModifier(
+      Accessibility interfaceAccessibility)
+    => interfaceAccessibility == Accessibility.Internal
+        ? "internal"
+        : "public";
+
+  public static bool IsExternallyVisible(this INamedTypeSymbol symbol) {
+    var current = symbol;
+    while (current != null) {
+      if (current.DeclaredAccessibility is not (
+          Accessibility.Public
+          or Accessibility.Protected
+          or Accessibility.ProtectedOrInternal)) {
+        return false;
+      }
+
+      current = current.ContainingType;
+    }
+
+    return true;
+  }
 
   public static string GetRefKindString(this RefKind refKind)
     => refKind switch {

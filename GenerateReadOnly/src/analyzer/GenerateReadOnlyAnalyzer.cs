@@ -110,7 +110,7 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
       }
 
       foreach (var member in symbol.ParseMembersDeclaredOnly()
-                                   .WhereApplicableForConst()) {
+                                   .WhereApplicableForConst(symbol)) {
         var returnType = member switch {
             IMethodSymbol methodSymbol     => methodSymbol.ReturnType,
             IPropertySymbol propertySymbol => propertySymbol.Type,

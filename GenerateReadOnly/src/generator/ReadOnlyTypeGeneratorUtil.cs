@@ -79,7 +79,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
       IReadOnlyList<ITypeParameterSymbol> typeParameters,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      GeneratorUtilContext? context = null) {
+      GeneratorUtilContext? context = null,
+      bool convertToReadOnly = true) {
     var sb = new StringBuilder();
 
     foreach (var typeParameter in typeParameters) {
@@ -88,7 +89,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
             .GetTypeConstraintNames_(typeParameter,
                                      semanticModel,
                                      syntax,
-                                     context)
+                                     context,
+                                     convertToReadOnly)
             .ToArray();
       if (typeConstraintNames.Length == 0) {
         continue;
@@ -115,7 +117,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
       ITypeParameterSymbol typeParameter,
       SemanticModel semanticModel,
       TypeDeclarationSyntax sourceDeclarationSyntax,
-      GeneratorUtilContext? context = null) {
+      GeneratorUtilContext? context = null,
+      bool convertToReadOnly = true) {
     if (typeParameter.HasNotNullConstraint) {
       yield return "notnull";
     }
@@ -147,7 +150,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
       var qualifiedName = sourceSymbol.GetQualifiedNameFromCurrentSymbol(
           constraintType,
           typeParameter,
-          ConvertName_,
+          convertToReadOnly ? ConvertName_ : null,
           r => GetNamespaceOfType(r,
                                   semanticModel,
                                   sourceDeclarationSyntax,

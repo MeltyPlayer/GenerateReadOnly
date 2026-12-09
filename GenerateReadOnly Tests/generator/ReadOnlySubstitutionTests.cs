@@ -93,7 +93,7 @@ internal class ReadOnlySubstitutionTests {
   }
 
   [Test]
-  public void TestSubstitutesMethodConstraints() {
+  public void TestRetainsMutableMethodConstraints() {
     ReadOnlyGeneratorTestUtil.AssertGenerated(
         """
         using readOnly;
@@ -118,7 +118,7 @@ internal class ReadOnlySubstitutionTests {
         }
         
         public partial interface IReadOnlyWrapper {
-          public void Foo<T>() where T : readOnly.generator.IReadOnlyValue;
+          public void Foo<T>() where T : readOnly.generator.IValue;
         }
 
         """);

@@ -45,7 +45,22 @@ public partial class GenericParameterCastWrapper<T> where T : IValueType {
   public ISomeType<T> Method(ISomeType<T> value) => value;
 }
 
+[GenerateReadOnly]
+public partial class MethodConstraintWrapper {
+  [Const]
+  public T Foo<T>(T value) where T : IValueType => value;
+}
+
 public class CastTests {
+  [Test]
+  public void TestMethodConstraintCompilesAndRuns() {
+    var expected = new ValueType { Value = "ok" };
+    IReadOnlyMethodConstraintWrapper wrapper = new MethodConstraintWrapper();
+    var actual = wrapper.Foo(expected);
+
+    Assert.AreSame(expected, actual);
+  }
+
   [Test]
   public void TestParameterCasting() {
     var expectedValue = new SomeType<IValueType> { Data = new ValueType() };

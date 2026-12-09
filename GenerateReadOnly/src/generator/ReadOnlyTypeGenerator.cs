@@ -264,7 +264,8 @@ public class ReadOnlyTypeGenerator
         sw.Write(typeSymbol.GetTypeConstraintsOrReadonly(
                      method.TypeParameters,
                      semanticModel,
-                     syntax))
+                     syntax,
+                     convertToReadOnly: false))
           .WriteLine(";");
         break;
       }
@@ -321,7 +322,8 @@ public class ReadOnlyTypeGenerator
         sw.Write(typeSymbol.GetTypeConstraintsOrReadonly(
                      method.TypeParameters,
                      semanticModel,
-                     syntax))
+                     syntax,
+                     convertToReadOnly: false))
           .WriteLine(";");
         break;
       }

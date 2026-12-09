@@ -81,6 +81,34 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
       }
 
       var unusedAdapters = new HashSet<RoAdapterKind>();
+      foreach (var typeParameter in symbol.TypeParameters) {
+        foreach (var constraintType in typeParameter.ConstraintTypes) {
+          if (constraintType is IErrorTypeSymbol) {
+            continue;
+          }
+
+          var constraintConversion = ReadOnlyConversionBuilder.BuildConversion(
+              symbol,
+              typeParameter,
+              constraintType,
+              "_",
+              context.SemanticModel,
+              syntax,
+              unusedAdapters);
+          if (constraintConversion.HasError) {
+            Rules.ReportDiagnostic(
+                context,
+                typeParameter,
+                Rules.UnsafeReadOnlyCast,
+                typeParameter.Name,
+                constraintConversion.SourceTypeName ??
+                constraintType.ToDisplayString(),
+                constraintConversion.TargetTypeName ??
+                constraintType.ToDisplayString());
+          }
+        }
+      }
+
       foreach (var member in symbol.ParseMembersDeclaredOnly()
                                    .WhereApplicableForConst()) {
         var returnType = member switch {

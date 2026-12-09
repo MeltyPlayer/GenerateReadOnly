@@ -134,5 +134,28 @@ internal class ConversionTests {
         }
         """);
   }
+
+  [Test]
+  public void TestReportsDiagnosticForIncompatibleTypeConstraint() {
+    ReadOnlyGeneratorTestUtil.AssertDiagnostics(
+        """
+        using readOnly;
+        using readOnly.generator;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IInvariantBox<T> {
+          [Const]
+          void Set(T value);
+          [Const]
+          T Get();
+        }
+
+        [GenerateReadOnly]
+        public partial interface IWrapper<T> where T : IInvariantBox<IValue>;
+        """,
+        Rules.UnsafeReadOnlyCast);
+  }
 }
 

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.IO;
 using System.Text;
@@ -615,38 +616,82 @@ public class ReadOnlyTypeGenerator
         .Write(parameter.Name.EscapeKeyword());
 
       if (includeDefaultValues && parameter.HasExplicitDefaultValue) {
-        var defaultValueType = parameter.Type.TypeSymbol.UnwrapNullable();
-
-        sw.Write(" = ");
-
-        var explicitDefaultValue = parameter.ExplicitDefaultValue;
-        if (defaultValueType.IsEnum() && explicitDefaultValue != null) {
-          sw.Write(
-              $"({typeSymbol.GetQualifiedNameFromCurrentSymbol(defaultValueType)}) {explicitDefaultValue}");
-        } else {
-          switch (explicitDefaultValue) {
-            case null:
-              sw.Write("null");
-              break;
-            case char:
-              sw.Write($"'{explicitDefaultValue}'");
-              break;
-            case string:
-              sw.Write($"\"{explicitDefaultValue}\"");
-              break;
-            case bool boolValue:
-              sw.Write(boolValue ? "true" : "false");
-              break;
-            default:
-              sw.Write(explicitDefaultValue.ToString() ?? "");
-              break;
-          }
-        }
+        sw.Write(" = ")
+          .Write(FormatDefaultValue_(
+                     typeSymbol,
+                     parameter.Type.TypeSymbol,
+                     parameter.ExplicitDefaultValue));
       }
     }
 
     sw.Write(")");
   }
+
+  private static string FormatDefaultValue_(
+      INamedTypeSymbol sourceSymbol,
+      ITypeSymbol parameterType,
+      object? explicitDefaultValue) {
+    var defaultValueType = parameterType.UnwrapNullable();
+    if (defaultValueType.IsEnum() && explicitDefaultValue != null) {
+      var enumTypeName =
+          sourceSymbol.GetQualifiedNameFromCurrentSymbol(defaultValueType);
+      var numericText =
+          Convert.ToString(explicitDefaultValue, CultureInfo.InvariantCulture);
+      return $"({enumTypeName}) {numericText}";
+    }
+
+    if (explicitDefaultValue == null) {
+      return parameterType.IsReferenceType ||
+             parameterType.IsType(typeof(Nullable<>))
+          ? "null"
+          : "default";
+    }
+
+    return explicitDefaultValue switch {
+        bool b => b ? "true" : "false",
+        char c => $"'{EscapeChar_(c, forCharLiteral: true)}'",
+        string s => $"\"{EscapeString_(s)}\"",
+        float f => float.IsNaN(f) ? "float.NaN" :
+            float.IsPositiveInfinity(f) ? "float.PositiveInfinity" :
+            float.IsNegativeInfinity(f) ? "float.NegativeInfinity" :
+            $"{f.ToString("R", CultureInfo.InvariantCulture)}f",
+        double d => double.IsNaN(d) ? "double.NaN" :
+            double.IsPositiveInfinity(d) ? "double.PositiveInfinity" :
+            double.IsNegativeInfinity(d) ? "double.NegativeInfinity" :
+            $"{d.ToString("R", CultureInfo.InvariantCulture)}d",
+        decimal m => $"{m.ToString(CultureInfo.InvariantCulture)}m",
+        long l => $"{l.ToString(CultureInfo.InvariantCulture)}L",
+        ulong ul => $"{ul.ToString(CultureInfo.InvariantCulture)}UL",
+        uint ui => $"{ui.ToString(CultureInfo.InvariantCulture)}U",
+        _ => Convert.ToString(explicitDefaultValue,
+                              CultureInfo.InvariantCulture) ?? "",
+    };
+  }
+
+  private static string EscapeString_(string value) {
+    var sb = new StringBuilder(value.Length);
+    foreach (var c in value) {
+      sb.Append(EscapeChar_(c, forCharLiteral: false));
+    }
+    return sb.ToString();
+  }
+
+  private static string EscapeChar_(char c, bool forCharLiteral)
+    => c switch {
+        '\\' => "\\\\",
+        '\'' when forCharLiteral => "\\'",
+        '"' when !forCharLiteral => "\\\"",
+        '\0' => "\\0",
+        '\a' => "\\a",
+        '\b' => "\\b",
+        '\f' => "\\f",
+        '\n' => "\\n",
+        '\r' => "\\r",
+        '\t' => "\\t",
+        '\v' => "\\v",
+        _ when char.IsControl(c) => $"\\u{(int) c:X4}",
+        _ => c.ToString(),
+    };
 }
 
 internal class GeneratorUtilContext(

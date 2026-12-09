@@ -110,4 +110,43 @@ internal class DefaultValueTests {
 
           """);
   }
+
+  [Test]
+  public void TestEscapesStringsAndCharsAndHandlesStructDefaults() {
+    ReadOnlyGeneratorTestUtil.AssertGenerated(
+        """"
+        using readOnly;
+        using System.Threading;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IWrapper {
+          [Const]
+          void Foo(
+              string s = "a\"b\nc\\d\t",
+              char c = '\'',
+              char backslash = '\\',
+              float f = 1.5f,
+              float nan = float.NaN,
+              double d = double.PositiveInfinity,
+              decimal m = 2.25m,
+              CancellationToken ct = default);
+        }
+        """",
+        """
+        #nullable enable
+
+        namespace foo.bar;
+
+        public partial interface IWrapper : IReadOnlyWrapper {
+          void IReadOnlyWrapper.Foo(string s, char c, char backslash, float f, float nan, double d, System.Decimal m, System.Threading.CancellationToken ct) => Foo(s, c, backslash, f, nan, d, m, ct);
+        }
+
+        public partial interface IReadOnlyWrapper {
+          public void Foo(string s = "a\"b\nc\\d\t", char c = '\'', char backslash = '\\', float f = 1.5f, float nan = float.NaN, double d = double.PositiveInfinity, System.Decimal m = 2.25m, System.Threading.CancellationToken ct = default);
+        }
+
+        """);
+  }
 }

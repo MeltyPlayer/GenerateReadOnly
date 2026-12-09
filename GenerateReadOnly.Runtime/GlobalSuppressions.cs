@@ -6,3 +6,4 @@ using System.Diagnostics.CodeAnalysis;
                     Justification = "Public root namespace readOnly is part of the package API.",
                     Scope = "namespaceanddescendants",
                     Target = "~N:readOnly")]
+

@@ -6,24 +6,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 using readOnly.util.symbols;
-using readOnly.util.text;
 
 namespace readOnly.generator;
-
-internal enum RoAdapterKind {
-  Enumerable,
-  Collection,
-  ReadOnlyCollection,
-  List,
-  ReadOnlyList,
-  Set,
-  ReadOnlySet,
-  Dictionary,
-  ReadOnlyDictionary,
-  DictionaryWithKey,
-  ReadOnlyDictionaryWithKey,
-  Array,
-}
 
 internal sealed class RoConversionResult(
     string expression,
@@ -37,6 +21,8 @@ internal sealed class RoConversionResult(
 }
 
 internal static class ReadOnlyConversionBuilder {
+  private const string ADAPTERS_TYPE = "global::readOnly.runtime.ReadOnlyAdapters";
+
   public static RoConversionResult BuildConversion(
       ITypeSymbol sourceContainerSymbol,
       ISymbol? symbolForAttributeChecks,
@@ -44,7 +30,6 @@ internal static class ReadOnlyConversionBuilder {
       string expression,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters,
       RefKind returnRefKind = RefKind.None) {
     if (returnRefKind != RefKind.None) {
       if (TypeChangesUnderReadOnly_(
@@ -72,7 +57,6 @@ internal static class ReadOnlyConversionBuilder {
         isTopLevel: true,
         semanticModel,
         syntax,
-        requiredAdapters,
         ref depth);
   }
 
@@ -84,7 +68,6 @@ internal static class ReadOnlyConversionBuilder {
       bool isTopLevel,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters,
       ref int depth) {
     if ((symbolForAttributeChecks ?? typeSymbol)
         .HasAttribute<KeepMutableTypeAttribute>()) {
@@ -111,7 +94,6 @@ internal static class ReadOnlyConversionBuilder {
           isTopLevel: false,
           semanticModel,
           syntax,
-          requiredAdapters,
           ref depth);
 
       if (innerConversion.HasError) {
@@ -175,7 +157,6 @@ internal static class ReadOnlyConversionBuilder {
           isTopLevel: false,
           semanticModel,
           syntax,
-          requiredAdapters,
           ref depth);
 
       if (innerConversion.HasError) {
@@ -216,7 +197,6 @@ internal static class ReadOnlyConversionBuilder {
             isTopLevel: false,
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
         if (elemConversion.HasError) {
           return CreateError_(
@@ -283,7 +263,6 @@ internal static class ReadOnlyConversionBuilder {
           isTopLevel: false,
           semanticModel,
           syntax,
-          requiredAdapters,
           ref depth);
       if (elemConversion.HasError) {
         return CreateError_(
@@ -309,9 +288,8 @@ internal static class ReadOnlyConversionBuilder {
           ? $"({tgtElemName}) {paramName}"
           : elemConversion.Expression;
 
-      requiredAdapters.Add(RoAdapterKind.Array);
       return new RoConversionResult(
-          $"__RoConvertArray<{srcElemName}, {tgtElemName}>({expression}, {paramName} => {lambdaBody})",
+          $"{ADAPTERS_TYPE}.ConvertArray<{srcElemName}, {tgtElemName}>({expression}, {paramName} => {lambdaBody})",
           false);
     }
 
@@ -357,7 +335,6 @@ internal static class ReadOnlyConversionBuilder {
             isReadOnlyInterface: false,
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
       }
 
@@ -381,10 +358,9 @@ internal static class ReadOnlyConversionBuilder {
             sourceContainerSymbol,
             setElem,
             expression,
-            RoAdapterKind.Set,
+            "WrapSet",
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
       }
 
@@ -406,10 +382,9 @@ internal static class ReadOnlyConversionBuilder {
           sourceContainerSymbol,
           elemType,
           expression,
-          isList ? RoAdapterKind.List : RoAdapterKind.Collection,
+          isList ? "WrapList" : "WrapCollection",
           semanticModel,
           syntax,
-          requiredAdapters,
           ref depth);
     }
 
@@ -424,7 +399,6 @@ internal static class ReadOnlyConversionBuilder {
             isReadOnlyInterface: true,
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
       }
 
@@ -434,14 +408,24 @@ internal static class ReadOnlyConversionBuilder {
           return new RoConversionResult(expression, false);
         }
 
+        if (!ReadOnlyTypeGeneratorUtil.SupportsReadOnlySetAdapter(
+                semanticModel.Compilation)) {
+          return CreateError_(
+              sourceContainerSymbol,
+              symbolForAttributeChecks,
+              typeSymbol,
+              expression,
+              semanticModel,
+              syntax);
+        }
+
         return BuildSequenceAdapterConversion_(
             sourceContainerSymbol,
             setElem,
             expression,
-            RoAdapterKind.ReadOnlySet,
+            "WrapReadOnlySet",
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
       }
 
@@ -465,19 +449,18 @@ internal static class ReadOnlyConversionBuilder {
               false);
         }
 
-        var kind = genericType.IsType(typeof(IReadOnlyList<>))
-            ? RoAdapterKind.ReadOnlyList
+        var factoryName = genericType.IsType(typeof(IReadOnlyList<>))
+            ? "WrapReadOnlyList"
             : genericType.IsType(typeof(IReadOnlyCollection<>))
-                ? RoAdapterKind.ReadOnlyCollection
-                : RoAdapterKind.Enumerable;
+                ? "WrapReadOnlyCollection"
+                : "WrapEnumerable";
         return BuildSequenceAdapterConversion_(
             sourceContainerSymbol,
             elemType,
             expression,
-            kind,
+            factoryName,
             semanticModel,
             syntax,
-            requiredAdapters,
             ref depth);
       }
 
@@ -549,10 +532,9 @@ internal static class ReadOnlyConversionBuilder {
       ITypeSymbol sourceContainerSymbol,
       ITypeSymbol elemType,
       string expression,
-      RoAdapterKind adapterKind,
+      string factoryMethodName,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters,
       ref int depth) {
     var paramName = $"__ro_x{depth++}";
     var elemConversion = BuildCore_(
@@ -563,7 +545,6 @@ internal static class ReadOnlyConversionBuilder {
         isTopLevel: false,
         semanticModel,
         syntax,
-        requiredAdapters,
         ref depth);
     if (elemConversion.HasError) {
       return new RoConversionResult(
@@ -587,20 +568,8 @@ internal static class ReadOnlyConversionBuilder {
         ? $"({tgtElemName}) {paramName}"
         : elemConversion.Expression;
 
-    requiredAdapters.Add(adapterKind);
-    var factoryName = adapterKind switch {
-        RoAdapterKind.Enumerable         => "__RoWrapEnumerable",
-        RoAdapterKind.Collection         => "__RoWrapCollection",
-        RoAdapterKind.ReadOnlyCollection => "__RoWrapReadOnlyCollection",
-        RoAdapterKind.List               => "__RoWrapList",
-        RoAdapterKind.ReadOnlyList       => "__RoWrapReadOnlyList",
-        RoAdapterKind.Set                => "__RoWrapSet",
-        RoAdapterKind.ReadOnlySet        => "__RoWrapReadOnlySet",
-        _ => throw new ArgumentOutOfRangeException(nameof(adapterKind)),
-    };
-
     return new RoConversionResult(
-        $"{factoryName}<{srcElemName}, {tgtElemName}>({expression}, {paramName} => {lambdaBody})",
+        $"{ADAPTERS_TYPE}.{factoryMethodName}<{srcElemName}, {tgtElemName}>({expression}, {paramName} => {lambdaBody})",
         false);
   }
 
@@ -612,7 +581,6 @@ internal static class ReadOnlyConversionBuilder {
       bool isReadOnlyInterface,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters,
       ref int depth) {
     var keyType = dictType.TypeArguments[0];
     var valType = dictType.TypeArguments[1];
@@ -648,7 +616,6 @@ internal static class ReadOnlyConversionBuilder {
         isTopLevel: false,
         semanticModel,
         syntax,
-        requiredAdapters,
         ref depth);
     if (valConversion.HasError) {
       return CreateError_(
@@ -681,15 +648,11 @@ internal static class ReadOnlyConversionBuilder {
             syntax);
 
     if (!keyChanges) {
-      var kind = isReadOnlyInterface
-          ? RoAdapterKind.ReadOnlyDictionary
-          : RoAdapterKind.Dictionary;
-      requiredAdapters.Add(kind);
       var factoryName = isReadOnlyInterface
-          ? "__RoWrapReadOnlyDictionary"
-          : "__RoWrapDictionary";
+          ? "WrapReadOnlyDictionary"
+          : "WrapDictionary";
       return new RoConversionResult(
-          $"{factoryName}<{srcKeyName}, {srcValName}, {tgtValName}>({expression}, {valParam} => {valLambdaBody})",
+          $"{ADAPTERS_TYPE}.{factoryName}<{srcKeyName}, {srcValName}, {tgtValName}>({expression}, {valParam} => {valLambdaBody})",
           false);
     }
 
@@ -703,7 +666,6 @@ internal static class ReadOnlyConversionBuilder {
         isTopLevel: false,
         semanticModel,
         syntax,
-        requiredAdapters,
         ref depth);
     if (keyConversion.HasError) {
       return CreateError_(
@@ -724,15 +686,11 @@ internal static class ReadOnlyConversionBuilder {
         ? $"({tgtKeyName}) {keyParam}"
         : keyConversion.Expression;
 
-    var withKeyKind = isReadOnlyInterface
-        ? RoAdapterKind.ReadOnlyDictionaryWithKey
-        : RoAdapterKind.DictionaryWithKey;
-    requiredAdapters.Add(withKeyKind);
     var withKeyFactory = isReadOnlyInterface
-        ? "__RoWrapReadOnlyDictionaryWithKey"
-        : "__RoWrapDictionaryWithKey";
+        ? "WrapReadOnlyDictionaryWithKey"
+        : "WrapDictionaryWithKey";
     return new RoConversionResult(
-        $"{withKeyFactory}<{srcKeyName}, {srcValName}, {tgtKeyName}, {tgtValName}>({expression}, {keyParam} => {keyLambdaBody}, {valParam} => {valLambdaBody})",
+        $"{ADAPTERS_TYPE}.{withKeyFactory}<{srcKeyName}, {srcValName}, {tgtKeyName}, {tgtValName}>({expression}, {keyParam} => {keyLambdaBody}, {valParam} => {valLambdaBody})",
         false);
   }
 
@@ -948,436 +906,5 @@ internal static class ReadOnlyConversionBuilder {
     }
 
     return true;
-  }
-
-  public static void WriteRequiredAdapters(
-      ISourceWriter sw,
-      ISet<RoAdapterKind> requiredAdapters) {
-    if (requiredAdapters.Count == 0) {
-      return;
-    }
-
-    var needsDictAdapter =
-        requiredAdapters.Contains(RoAdapterKind.Dictionary);
-    var needsRoDictAdapter =
-        requiredAdapters.Contains(RoAdapterKind.ReadOnlyDictionary);
-    var needsDictWithKeyAdapter =
-        requiredAdapters.Contains(RoAdapterKind.DictionaryWithKey);
-    var needsRoDictWithKeyAdapter =
-        requiredAdapters.Contains(RoAdapterKind.ReadOnlyDictionaryWithKey);
-
-    if (requiredAdapters.Contains(RoAdapterKind.Array)) {
-      sw.WriteLine("""
-                   private static TTarget[] __RoConvertArray<TSource, TTarget>(
-                       TSource[] source,
-                       global::System.Func<TSource, TTarget> convert)
-                     => global::System.Array.ConvertAll(
-                         source,
-                         new global::System.Converter<TSource, TTarget>(convert));
-                   """);
-    }
-
-    if (requiredAdapters.Contains(RoAdapterKind.Enumerable)) {
-      sw.WriteLine("""
-                   private static global::System.Collections.Generic.IEnumerable<TTarget>
-                       __RoWrapEnumerable<TSource, TTarget>(
-                           global::System.Collections.Generic.IEnumerable<TSource> source,
-                           global::System.Func<TSource, TTarget> convert) {
-                     foreach (var item in source) {
-                       yield return convert(item);
-                     }
-                   }
-                   """);
-    }
-
-    if (requiredAdapters.Contains(RoAdapterKind.Collection) ||
-        requiredAdapters.Contains(RoAdapterKind.ReadOnlyCollection)) {
-      sw.WriteLine("""
-                   private sealed class __RoCollectionAdapter<TSource, TTarget>
-                       : global::System.Collections.Generic.IReadOnlyCollection<TTarget> {
-                     private readonly global::System.Collections.Generic.IEnumerable<TSource> source_;
-                     private readonly global::System.Func<int> count_;
-                     private readonly global::System.Func<TSource, TTarget> convert_;
-
-                     public __RoCollectionAdapter(
-                         global::System.Collections.Generic.IEnumerable<TSource> source,
-                         global::System.Func<int> count,
-                         global::System.Func<TSource, TTarget> convert) {
-                       this.source_ = source;
-                       this.count_ = count;
-                       this.convert_ = convert;
-                     }
-
-                     public int Count => this.count_();
-
-                     public global::System.Collections.Generic.IEnumerator<TTarget> GetEnumerator() {
-                       foreach (var item in this.source_) {
-                         yield return this.convert_(item);
-                       }
-                     }
-
-                     global::System.Collections.IEnumerator
-                         global::System.Collections.IEnumerable.GetEnumerator()
-                       => this.GetEnumerator();
-                   }
-                   """);
-
-      if (requiredAdapters.Contains(RoAdapterKind.Collection)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlyCollection<TTarget>
-                         __RoWrapCollection<TSource, TTarget>(
-                             global::System.Collections.Generic.ICollection<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoCollectionAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           convert);
-                     """);
-      }
-
-      if (requiredAdapters.Contains(RoAdapterKind.ReadOnlyCollection)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlyCollection<TTarget>
-                         __RoWrapReadOnlyCollection<TSource, TTarget>(
-                             global::System.Collections.Generic.IReadOnlyCollection<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoCollectionAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           convert);
-                     """);
-      }
-    }
-
-    if (requiredAdapters.Contains(RoAdapterKind.List) ||
-        requiredAdapters.Contains(RoAdapterKind.ReadOnlyList)) {
-      sw.WriteLine("""
-                   private sealed class __RoListAdapter<TSource, TTarget>
-                       : global::System.Collections.Generic.IReadOnlyList<TTarget> {
-                     private readonly global::System.Collections.Generic.IEnumerable<TSource> source_;
-                     private readonly global::System.Func<int> count_;
-                     private readonly global::System.Func<int, TSource> getAt_;
-                     private readonly global::System.Func<TSource, TTarget> convert_;
-
-                     public __RoListAdapter(
-                         global::System.Collections.Generic.IEnumerable<TSource> source,
-                         global::System.Func<int> count,
-                         global::System.Func<int, TSource> getAt,
-                         global::System.Func<TSource, TTarget> convert) {
-                       this.source_ = source;
-                       this.count_ = count;
-                       this.getAt_ = getAt;
-                       this.convert_ = convert;
-                     }
-
-                     public int Count => this.count_();
-                     public TTarget this[int index] => this.convert_(this.getAt_(index));
-
-                     public global::System.Collections.Generic.IEnumerator<TTarget> GetEnumerator() {
-                       foreach (var item in this.source_) {
-                         yield return this.convert_(item);
-                       }
-                     }
-
-                     global::System.Collections.IEnumerator
-                         global::System.Collections.IEnumerable.GetEnumerator()
-                       => this.GetEnumerator();
-                   }
-                   """);
-
-      if (requiredAdapters.Contains(RoAdapterKind.List)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlyList<TTarget>
-                         __RoWrapList<TSource, TTarget>(
-                             global::System.Collections.Generic.IList<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoListAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           i => source[i],
-                           convert);
-                     """);
-      }
-
-      if (requiredAdapters.Contains(RoAdapterKind.ReadOnlyList)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlyList<TTarget>
-                         __RoWrapReadOnlyList<TSource, TTarget>(
-                             global::System.Collections.Generic.IReadOnlyList<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoListAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           i => source[i],
-                           convert);
-                     """);
-      }
-    }
-
-    if (requiredAdapters.Contains(RoAdapterKind.Set) ||
-        requiredAdapters.Contains(RoAdapterKind.ReadOnlySet)) {
-      sw.WriteLine("""
-                   private sealed class __RoSetAdapter<TSource, TTarget>
-                       : global::System.Collections.Generic.IReadOnlySet<TTarget> {
-                     private readonly global::System.Collections.Generic.IEnumerable<TSource> source_;
-                     private readonly global::System.Func<int> count_;
-                     private readonly global::System.Func<TSource, bool> containsSource_;
-                     private readonly global::System.Func<TSource, TTarget> convert_;
-
-                     public __RoSetAdapter(
-                         global::System.Collections.Generic.IEnumerable<TSource> source,
-                         global::System.Func<int> count,
-                         global::System.Func<TSource, bool> containsSource,
-                         global::System.Func<TSource, TTarget> convert) {
-                       this.source_ = source;
-                       this.count_ = count;
-                       this.containsSource_ = containsSource;
-                       this.convert_ = convert;
-                     }
-
-                     public int Count => this.count_();
-
-                     public bool Contains(TTarget item)
-                       => item is TSource s && this.containsSource_(s);
-
-                     public bool IsProperSubsetOf(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().IsProperSubsetOf(other);
-
-                     public bool IsProperSupersetOf(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().IsProperSupersetOf(other);
-
-                     public bool IsSubsetOf(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().IsSubsetOf(other);
-
-                     public bool IsSupersetOf(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().IsSupersetOf(other);
-
-                     public bool Overlaps(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().Overlaps(other);
-
-                     public bool SetEquals(
-                         global::System.Collections.Generic.IEnumerable<TTarget> other)
-                       => this.ToTargetSet_().SetEquals(other);
-
-                     private global::System.Collections.Generic.HashSet<TTarget> ToTargetSet_()
-                       => new global::System.Collections.Generic.HashSet<TTarget>(this);
-
-                     public global::System.Collections.Generic.IEnumerator<TTarget> GetEnumerator() {
-                       foreach (var item in this.source_) {
-                         yield return this.convert_(item);
-                       }
-                     }
-
-                     global::System.Collections.IEnumerator
-                         global::System.Collections.IEnumerable.GetEnumerator()
-                       => this.GetEnumerator();
-                   }
-                   """);
-
-      if (requiredAdapters.Contains(RoAdapterKind.Set)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlySet<TTarget>
-                         __RoWrapSet<TSource, TTarget>(
-                             global::System.Collections.Generic.ISet<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoSetAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           item => source.Contains(item),
-                           convert);
-                     """);
-      }
-
-      if (requiredAdapters.Contains(RoAdapterKind.ReadOnlySet)) {
-        sw.WriteLine("""
-                     private static global::System.Collections.Generic.IReadOnlySet<TTarget>
-                         __RoWrapReadOnlySet<TSource, TTarget>(
-                             global::System.Collections.Generic.IReadOnlySet<TSource> source,
-                             global::System.Func<TSource, TTarget> convert)
-                       => new __RoSetAdapter<TSource, TTarget>(
-                           source,
-                           () => source.Count,
-                           item => source.Contains(item),
-                           convert);
-                     """);
-      }
-    }
-
-    if (needsDictAdapter) {
-      WriteDictionaryAdapter_(
-          sw,
-          "__RoDictionaryAdapter",
-          "__RoWrapDictionary",
-          "global::System.Collections.Generic.IDictionary");
-    }
-
-    if (needsRoDictAdapter) {
-      WriteDictionaryAdapter_(
-          sw,
-          "__RoReadOnlyDictionaryAdapter",
-          "__RoWrapReadOnlyDictionary",
-          "global::System.Collections.Generic.IReadOnlyDictionary");
-    }
-
-    if (needsDictWithKeyAdapter) {
-      WriteDictionaryWithKeyAdapter_(
-          sw,
-          "__RoDictionaryWithKeyAdapter",
-          "__RoWrapDictionaryWithKey",
-          "global::System.Collections.Generic.IDictionary");
-    }
-
-    if (needsRoDictWithKeyAdapter) {
-      WriteDictionaryWithKeyAdapter_(
-          sw,
-          "__RoReadOnlyDictionaryWithKeyAdapter",
-          "__RoWrapReadOnlyDictionaryWithKey",
-          "global::System.Collections.Generic.IReadOnlyDictionary");
-    }
-  }
-
-  private static void WriteDictionaryAdapter_(
-      ISourceWriter sw,
-      string className,
-      string factoryName,
-      string sourceInterfaceName) {
-    sw.WriteLine($$"""
-                 private sealed class {{className}}<TKey, TSourceVal, TTargetVal>
-                     : global::System.Collections.Generic.IReadOnlyDictionary<TKey, TTargetVal> {
-                   private readonly {{sourceInterfaceName}}<TKey, TSourceVal> source_;
-                   private readonly global::System.Func<TSourceVal, TTargetVal> convertVal_;
-
-                   public {{className}}(
-                       {{sourceInterfaceName}}<TKey, TSourceVal> source,
-                       global::System.Func<TSourceVal, TTargetVal> convertVal) {
-                     this.source_ = source;
-                     this.convertVal_ = convertVal;
-                   }
-
-                   public int Count => this.source_.Count;
-                   public global::System.Collections.Generic.IEnumerable<TKey> Keys => this.source_.Keys;
-                   public global::System.Collections.Generic.IEnumerable<TTargetVal> Values {
-                     get {
-                       foreach (var v in this.source_.Values) {
-                         yield return this.convertVal_(v);
-                       }
-                     }
-                   }
-                   public TTargetVal this[TKey key] => this.convertVal_(this.source_[key]);
-                   public bool ContainsKey(TKey key) => this.source_.ContainsKey(key);
-
-                   public bool TryGetValue(TKey key, out TTargetVal value) {
-                     if (this.source_.TryGetValue(key, out var raw)) {
-                       value = this.convertVal_(raw);
-                       return true;
-                     }
-                     value = default!;
-                     return false;
-                   }
-
-                   public global::System.Collections.Generic.IEnumerator<
-                       global::System.Collections.Generic.KeyValuePair<TKey, TTargetVal>> GetEnumerator() {
-                     foreach (var kvp in this.source_) {
-                       yield return new global::System.Collections.Generic.KeyValuePair<TKey, TTargetVal>(
-                           kvp.Key,
-                           this.convertVal_(kvp.Value));
-                     }
-                   }
-
-                   global::System.Collections.IEnumerator
-                       global::System.Collections.IEnumerable.GetEnumerator()
-                     => this.GetEnumerator();
-                 }
-
-                 private static global::System.Collections.Generic.IReadOnlyDictionary<TKey, TTargetVal>
-                     {{factoryName}}<TKey, TSourceVal, TTargetVal>(
-                         {{sourceInterfaceName}}<TKey, TSourceVal> source,
-                         global::System.Func<TSourceVal, TTargetVal> convertVal)
-                   => new {{className}}<TKey, TSourceVal, TTargetVal>(source, convertVal);
-                 """);
-  }
-
-  private static void WriteDictionaryWithKeyAdapter_(
-      ISourceWriter sw,
-      string className,
-      string factoryName,
-      string sourceInterfaceName) {
-    sw.WriteLine($$"""
-                 private sealed class {{className}}<TSourceKey, TSourceVal, TTargetKey, TTargetVal>
-                     : global::System.Collections.Generic.IReadOnlyDictionary<TTargetKey, TTargetVal> {
-                   private readonly {{sourceInterfaceName}}<TSourceKey, TSourceVal> source_;
-                   private readonly global::System.Func<TSourceKey, TTargetKey> convertKey_;
-                   private readonly global::System.Func<TSourceVal, TTargetVal> convertVal_;
-
-                   public {{className}}(
-                       {{sourceInterfaceName}}<TSourceKey, TSourceVal> source,
-                       global::System.Func<TSourceKey, TTargetKey> convertKey,
-                       global::System.Func<TSourceVal, TTargetVal> convertVal) {
-                     this.source_ = source;
-                     this.convertKey_ = convertKey;
-                     this.convertVal_ = convertVal;
-                   }
-
-                   public int Count => this.source_.Count;
-                   public global::System.Collections.Generic.IEnumerable<TTargetKey> Keys {
-                     get {
-                       foreach (var k in this.source_.Keys) {
-                         yield return this.convertKey_(k);
-                       }
-                     }
-                   }
-                   public global::System.Collections.Generic.IEnumerable<TTargetVal> Values {
-                     get {
-                       foreach (var v in this.source_.Values) {
-                         yield return this.convertVal_(v);
-                       }
-                     }
-                   }
-                   public TTargetVal this[TTargetKey key] =>
-                       key is TSourceKey sourceKey
-                           ? this.convertVal_(this.source_[sourceKey])
-                           : throw new global::System.Collections.Generic.KeyNotFoundException();
-                   public bool ContainsKey(TTargetKey key)
-                     => key is TSourceKey sourceKey && this.source_.ContainsKey(sourceKey);
-
-                   public bool TryGetValue(TTargetKey key, out TTargetVal value) {
-                     if (key is TSourceKey sourceKey &&
-                         this.source_.TryGetValue(sourceKey, out var raw)) {
-                       value = this.convertVal_(raw);
-                       return true;
-                     }
-                     value = default!;
-                     return false;
-                   }
-
-                   public global::System.Collections.Generic.IEnumerator<
-                       global::System.Collections.Generic.KeyValuePair<TTargetKey, TTargetVal>> GetEnumerator() {
-                     foreach (var kvp in this.source_) {
-                       yield return new global::System.Collections.Generic.KeyValuePair<TTargetKey, TTargetVal>(
-                           this.convertKey_(kvp.Key),
-                           this.convertVal_(kvp.Value));
-                     }
-                   }
-
-                   global::System.Collections.IEnumerator
-                       global::System.Collections.IEnumerable.GetEnumerator()
-                     => this.GetEnumerator();
-                 }
-
-                 private static global::System.Collections.Generic.IReadOnlyDictionary<TTargetKey, TTargetVal>
-                     {{factoryName}}<TSourceKey, TSourceVal, TTargetKey, TTargetVal>(
-                         {{sourceInterfaceName}}<TSourceKey, TSourceVal> source,
-                         global::System.Func<TSourceKey, TTargetKey> convertKey,
-                         global::System.Func<TSourceVal, TTargetVal> convertVal)
-                   => new {{className}}<TSourceKey, TSourceVal, TTargetKey, TTargetVal>(
-                       source,
-                       convertKey,
-                       convertVal);
-                 """);
   }
 }

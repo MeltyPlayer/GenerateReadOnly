@@ -174,9 +174,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
     if ((symbol.IsType(typeof(ISet<>)) ||
          symbol.IsType(typeof(HashSet<>)) ||
          symbol.IsType(typeof(SortedSet<>))) &&
-        (compilation == null ||
-         compilation.GetTypeByMetadataName(
-             "System.Collections.Generic.IReadOnlySet`1") != null)) {
+        SupportsReadOnlySetAdapter(compilation)) {
       readOnlyName = "IReadOnlySet";
       canImplicitlyConvert = false;
       return true;
@@ -198,6 +196,14 @@ internal static class ReadOnlyTypeGeneratorUtil {
     canImplicitlyConvert = false;
     return false;
   }
+
+  internal static bool SupportsReadOnlySetAdapter(Compilation? compilation)
+    => compilation == null ||
+       (compilation.GetTypeByMetadataName(
+            "System.Collections.Generic.IReadOnlySet`1") != null &&
+        compilation.GetTypeByMetadataName("readOnly.runtime.ReadOnlyAdapters")
+                   ?.GetMembers("WrapSet")
+                   .Any() == true);
 
   public static string GetConstInterfaceName(
       this ITypeSymbol typeSymbol) {

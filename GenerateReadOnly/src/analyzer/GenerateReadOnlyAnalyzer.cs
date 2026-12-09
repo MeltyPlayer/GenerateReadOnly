@@ -125,7 +125,6 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
       CheckReadOnlyInterfaceNameCollision_(context, symbol);
 
-      var unusedAdapters = new HashSet<RoAdapterKind>();
       foreach (var typeParameter in symbol.TypeParameters) {
         foreach (var constraintType in typeParameter.ConstraintTypes) {
           if (constraintType is IErrorTypeSymbol) {
@@ -138,8 +137,7 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
               constraintType,
               "_",
               context.SemanticModel,
-              syntax,
-              unusedAdapters);
+              syntax);
           if (constraintConversion.HasError) {
             Rules.ReportDiagnostic(
                 context,
@@ -181,7 +179,6 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
             "_",
             context.SemanticModel,
             syntax,
-            unusedAdapters,
             returnRefKind);
         if (conversion.HasError) {
           var reportTarget =

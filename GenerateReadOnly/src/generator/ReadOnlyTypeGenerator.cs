@@ -82,8 +82,6 @@ public class ReadOnlyTypeGenerator
                   .ThenBy(x => x.interfacePrefix, StringComparer.Ordinal)
                   .ToArray();
 
-              var requiredAdapters = new HashSet<RoAdapterKind>();
-
               if (generatedMembers.Length == 0 &&
                   formattedImplementations.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
@@ -107,13 +105,8 @@ public class ReadOnlyTypeGenerator
                       entry,
                       interfacePrefix,
                       semanticModel,
-                      syntax,
-                      requiredAdapters);
+                      syntax);
                 }
-
-                ReadOnlyConversionBuilder.WriteRequiredAdapters(
-                    sw,
-                    requiredAdapters);
 
                 sw.ExitBlock();
               }
@@ -356,8 +349,7 @@ public class ReadOnlyTypeGenerator
       RoImplementationEntry entry,
       string interfacePrefix,
       SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters) {
+      TypeDeclarationSyntax syntax) {
     var ifaceMember = entry.InterfaceMember;
     var targetMember = entry.TargetMember;
 
@@ -383,7 +375,6 @@ public class ReadOnlyTypeGenerator
                 targetName,
                 semanticModel,
                 syntax,
-                requiredAdapters,
                 ifaceProp.ReturnRefKind)
             : (ifaceProp.ReturnRefKind != RefKind.None
                 ? $"ref {targetName}"
@@ -446,7 +437,6 @@ public class ReadOnlyTypeGenerator
                 indexerAccess,
                 semanticModel,
                 syntax,
-                requiredAdapters,
                 ifaceIndexer.ReturnRefKind)
             : (ifaceIndexer.ReturnRefKind != RefKind.None
                 ? $"ref {indexerAccess}"
@@ -512,7 +502,6 @@ public class ReadOnlyTypeGenerator
                 callExpr,
                 semanticModel,
                 syntax,
-                requiredAdapters,
                 ifaceMethod.ReturnRefKind)
             : (ifaceMethod.ReturnRefKind != RefKind.None
                 ? $"ref {callExpr}"
@@ -532,7 +521,6 @@ public class ReadOnlyTypeGenerator
       string expression,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters,
       RefKind returnRefKind = RefKind.None) {
     var result = ReadOnlyConversionBuilder.BuildConversion(
         typeSymbol,
@@ -541,7 +529,6 @@ public class ReadOnlyTypeGenerator
         expression,
         semanticModel,
         syntax,
-        requiredAdapters,
         returnRefKind);
     if (!result.HasError) {
       return result.Expression;

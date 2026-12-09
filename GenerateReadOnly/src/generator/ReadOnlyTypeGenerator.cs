@@ -21,7 +21,8 @@ public class ReadOnlyTypeGenerator
     : BNamedTypesWithAttributeGenerator<GenerateReadOnlyAttribute> {
   internal override bool FilterNamedTypesBeforeGenerating(
       TypeDeclarationSyntax syntax,
-      INamedTypeSymbol symbol) => true;
+      INamedTypeSymbol symbol)
+    => !symbol.IsStatic && !symbol.IsRefLikeType;
 
   internal override IEnumerable<(string fileName, string source)>
       GenerateSourcesForNamedType(INamedTypeSymbol symbol,

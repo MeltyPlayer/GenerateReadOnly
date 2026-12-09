@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -63,6 +64,24 @@ internal static class ReadOnlyGeneratorTestUtil {
           declarationSyntax,
           namedTypeSymbol);
     }
+
+    CollectionAssert.AreEqual(expected, actual);
+  }
+
+  public static void AssertAnalyzerDiagnostics(
+      string src,
+      params DiagnosticDescriptor[] expected) {
+    var syntaxTree = CSharpSyntaxTree.ParseText(src);
+    var compilation = Compilation.Clone().AddSyntaxTrees(syntaxTree);
+    var withAnalyzers = compilation.WithAnalyzers(
+        ImmutableArray.Create<DiagnosticAnalyzer>(
+            new GenerateReadOnlyAnalyzer()));
+    var actual = withAnalyzers
+        .GetAnalyzerDiagnosticsAsync()
+        .GetAwaiter()
+        .GetResult()
+        .Select(d => d.Descriptor)
+        .ToArray();
 
     CollectionAssert.AreEqual(expected, actual);
   }

@@ -23,7 +23,10 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
         Rules.TypeMustBePartial,
         Rules.ParentTypeMustBePartial,
         Rules.Exception,
-        Rules.UnsafeReadOnlyCast
+        Rules.UnsupportedTargetType,
+        Rules.UnsafeReadOnlyCast,
+        Rules.ReadOnlyInterfaceNameCollision,
+        Rules.InvalidConstAttributeUsage
     );
 
   public override void Initialize(AnalysisContext context) {
@@ -32,19 +35,43 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
     context.RegisterSyntaxNodeAction(
         syntaxNodeContext => {
-          var syntax = syntaxNodeContext.Node as TypeDeclarationSyntax;
+          if (syntaxNodeContext.Node is not TypeDeclarationSyntax syntax) {
+            return;
+          }
 
           var symbol =
-              syntaxNodeContext.SemanticModel.GetDeclaredSymbol(syntax!);
+              syntaxNodeContext.SemanticModel.GetDeclaredSymbol(
+                  syntax,
+                  syntaxNodeContext.CancellationToken);
           if (symbol is not INamedTypeSymbol namedTypeSymbol) {
             return;
           }
 
-          CheckType(syntaxNodeContext, syntax!, namedTypeSymbol);
+          CheckType(syntaxNodeContext, syntax, namedTypeSymbol);
         },
         SyntaxKind.ClassDeclaration,
         SyntaxKind.StructDeclaration,
-        SyntaxKind.InterfaceDeclaration);
+        SyntaxKind.InterfaceDeclaration,
+        SyntaxKind.RecordDeclaration,
+        SyntaxKind.RecordStructDeclaration);
+
+    context.RegisterSyntaxNodeAction(
+        syntaxNodeContext => {
+          if (syntaxNodeContext.Node is not MethodDeclarationSyntax syntax) {
+            return;
+          }
+
+          var symbol =
+              syntaxNodeContext.SemanticModel.GetDeclaredSymbol(
+                  syntax,
+                  syntaxNodeContext.CancellationToken);
+          if (symbol is not IMethodSymbol methodSymbol) {
+            return;
+          }
+
+          CheckConstMethod(syntaxNodeContext, methodSymbol);
+        },
+        SyntaxKind.MethodDeclaration);
   }
 
   public static void CheckType(
@@ -53,6 +80,14 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
       INamedTypeSymbol symbol) {
     try {
       if (!symbol.HasAttribute<GenerateReadOnlyAttribute>()) {
+        return;
+      }
+
+      if (symbol.IsStatic || symbol.IsRefLikeType) {
+        Rules.ReportDiagnostic(
+            context,
+            symbol,
+            Rules.UnsupportedTargetType);
         return;
       }
 
@@ -66,11 +101,12 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
       var containingType = symbol.ContainingType;
       while (containingType != null) {
-        var typeDeclarationSyntax =
-            containingType.DeclaringSyntaxReferences[0].GetSyntax() as
-                TypeDeclarationSyntax;
+        var allPartial = containingType.DeclaringSyntaxReferences.All(
+            r => (r.GetSyntax(context.CancellationToken) as
+                     TypeDeclarationSyntax)?.IsPartial() ??
+                 true);
 
-        if (!typeDeclarationSyntax!.IsPartial()) {
+        if (!allPartial) {
           Rules.ReportDiagnostic(
               context,
               symbol,
@@ -79,6 +115,8 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
         containingType = containingType.ContainingType;
       }
+
+      CheckReadOnlyInterfaceNameCollision_(context, symbol);
 
       var unusedAdapters = new HashSet<RoAdapterKind>();
       foreach (var typeParameter in symbol.TypeParameters) {
@@ -153,6 +191,70 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
       }
 
       Rules.ReportExceptionDiagnostic(context, symbol, exception);
+    }
+  }
+
+  public static void CheckConstMethod(
+      SyntaxNodeAnalysisContext context,
+      IMethodSymbol methodSymbol) {
+    if (!methodSymbol.HasAttribute<ConstAttribute>()) {
+      return;
+    }
+
+    var containingType = methodSymbol.ContainingType;
+    if (containingType == null ||
+        !containingType.HasAttribute<GenerateReadOnlyAttribute>()) {
+      Rules.ReportDiagnostic(
+          context,
+          methodSymbol,
+          Rules.InvalidConstAttributeUsage,
+          methodSymbol.Name,
+          $"containing type '{containingType?.Name}' is not annotated with {nameof(GenerateReadOnlyAttribute)}.");
+      return;
+    }
+
+    var allowInternal = !containingType.IsExternallyVisible();
+    var isAccessible = methodSymbol.DeclaredAccessibility == Accessibility.Public ||
+                       (allowInternal &&
+                        methodSymbol.DeclaredAccessibility == Accessibility.Internal);
+    if (!isAccessible) {
+      Rules.ReportDiagnostic(
+          context,
+          methodSymbol,
+          Rules.InvalidConstAttributeUsage,
+          methodSymbol.Name,
+          "it is not accessible enough to be exposed on the generated read-only interface.");
+    }
+  }
+
+  private static void CheckReadOnlyInterfaceNameCollision_(
+      SyntaxNodeAnalysisContext context,
+      INamedTypeSymbol symbol) {
+    var myConstName = symbol.GetConstInterfaceName();
+    var scopeMembers = symbol.ContainingType != null
+        ? symbol.ContainingType.GetTypeMembers()
+        : symbol.ContainingNamespace.GetTypeMembers();
+
+    foreach (var sibling in scopeMembers) {
+      if (SymbolEqualityComparer.Default.Equals(sibling, symbol) ||
+          sibling.Arity != symbol.Arity ||
+          !sibling.HasAttribute<GenerateReadOnlyAttribute>()) {
+        continue;
+      }
+
+      if (string.Equals(
+              sibling.GetConstInterfaceName(),
+              myConstName,
+              StringComparison.Ordinal)) {
+        Rules.ReportDiagnostic(
+            context,
+            symbol,
+            Rules.ReadOnlyInterfaceNameCollision,
+            symbol.Name,
+            myConstName,
+            sibling.Name);
+        return;
+      }
     }
   }
 }

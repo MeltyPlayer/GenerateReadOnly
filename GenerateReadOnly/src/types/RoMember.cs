@@ -143,6 +143,7 @@ internal interface IRoMember {
   bool IsConstMember { get; }
   bool IsReadOnlyInterfaceMember { get; }
   bool RequiresNewModifier { get; }
+  bool KeepDeclaringTypeArgsMutable { get; }
   INamedTypeSymbol DeclaringContainer { get; }
 }
 
@@ -173,7 +174,8 @@ internal sealed class RoMethod(
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
     bool requiresNewModifier,
-    RefKind returnRefKind = RefKind.None) : IRoMethod {
+    RefKind returnRefKind = RefKind.None,
+    bool keepDeclaringTypeArgsMutable = false) : IRoMethod {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
@@ -186,6 +188,8 @@ internal sealed class RoMethod(
   public bool IsConstMember { get; } = isConstMember;
   public bool IsReadOnlyInterfaceMember { get; } = isReadOnlyInterfaceMember;
   public bool RequiresNewModifier { get; } = requiresNewModifier;
+  public bool KeepDeclaringTypeArgsMutable { get; }
+    = keepDeclaringTypeArgsMutable;
   public RoMemberSignature Signature { get; }
     = RoMemberSignature.CreateMethod(
         underlyingSymbol.Name,
@@ -202,7 +206,8 @@ internal sealed class RoProperty(
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
     bool requiresNewModifier,
-    RefKind returnRefKind = RefKind.None) : IRoProperty {
+    RefKind returnRefKind = RefKind.None,
+    bool keepDeclaringTypeArgsMutable = false) : IRoProperty {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
@@ -214,6 +219,8 @@ internal sealed class RoProperty(
   public bool IsConstMember { get; } = isConstMember;
   public bool IsReadOnlyInterfaceMember { get; } = isReadOnlyInterfaceMember;
   public bool RequiresNewModifier { get; } = requiresNewModifier;
+  public bool KeepDeclaringTypeArgsMutable { get; }
+    = keepDeclaringTypeArgsMutable;
   public RoMemberSignature Signature { get; }
     = RoMemberSignature.FromSymbol(underlyingSymbol);
 }
@@ -228,7 +235,8 @@ internal sealed class RoIndexer(
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
     bool requiresNewModifier,
-    RefKind returnRefKind = RefKind.None) : IRoIndexer {
+    RefKind returnRefKind = RefKind.None,
+    bool keepDeclaringTypeArgsMutable = false) : IRoIndexer {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
@@ -241,6 +249,8 @@ internal sealed class RoIndexer(
   public bool IsConstMember { get; } = isConstMember;
   public bool IsReadOnlyInterfaceMember { get; } = isReadOnlyInterfaceMember;
   public bool RequiresNewModifier { get; } = requiresNewModifier;
+  public bool KeepDeclaringTypeArgsMutable { get; }
+    = keepDeclaringTypeArgsMutable;
   public RoMemberSignature Signature { get; }
     = RoMemberSignature.CreateIndexer(parameters);
 }

@@ -165,7 +165,8 @@ public static class SymbolTypeUtil {
       ITypeSymbol referencedSymbol,
       ISymbol? symbolForChecks,
       Func<ITypeSymbol, ISymbol?, string>? convertName = null,
-      Func<ITypeSymbol, IEnumerable<string>?>? getNamespaceParts = null) {
+      Func<ITypeSymbol, IEnumerable<string>?>? getNamespaceParts = null,
+      bool convertTypeArguments = true) {
     if (referencedSymbol.IsArray(out var elementType)) {
       var arraySymbol = (IArrayTypeSymbol) referencedSymbol;
       var commas = arraySymbol.Rank > 1
@@ -342,7 +343,7 @@ public static class SymbolTypeUtil {
 
     sb.AppendGenericArgumentsFor(sourceSymbol,
                                  referencedSymbol,
-                                 convertName,
+                                 convertTypeArguments ? convertName : null,
                                  getNamespaceParts);
 
     return sb.ToString();

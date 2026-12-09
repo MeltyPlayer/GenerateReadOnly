@@ -9,6 +9,7 @@ internal interface IRoContainer {
   string Namespace { get; }
   string Name { get; }
   bool IsReadOnlyInterface { get; }
+  bool KeepDeclaringTypeArgsMutable { get; }
 
   IReadOnlyList<IRoContainer> ParentTypes { get; }
 
@@ -25,11 +26,14 @@ internal sealed class RoContainer(
     IReadOnlyList<IRoContainer> parentTypes,
     IReadOnlyList<IRoMember> explicitMembers,
     IReadOnlyList<IRoMember> generatedMembers,
-    IReadOnlyList<IRoMember> inheritedMembers) : IRoContainer {
+    IReadOnlyList<IRoMember> inheritedMembers,
+    bool keepDeclaringTypeArgsMutable = false) : IRoContainer {
   public INamedTypeSymbol Symbol { get; } = symbol;
   public string Namespace { get; } = @namespace;
   public string Name { get; } = name;
   public bool IsReadOnlyInterface { get; } = isReadOnlyInterface;
+  public bool KeepDeclaringTypeArgsMutable { get; }
+    = keepDeclaringTypeArgsMutable;
   public IReadOnlyList<IRoContainer> ParentTypes { get; } = parentTypes;
   public IReadOnlyList<IRoMember> ExplicitMembers { get; } = explicitMembers;
   public IReadOnlyList<IRoMember> GeneratedMembers { get; } = generatedMembers;

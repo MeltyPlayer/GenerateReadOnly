@@ -69,8 +69,9 @@ internal static class ReadOnlyConversionBuilder {
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
       ref int depth) {
-    if ((symbolForAttributeChecks ?? typeSymbol)
-        .HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForAttributeChecks?.HasAttribute<KeepMutableTypeAttribute>() ==
+        true ||
+        typeSymbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return new RoConversionResult(expression, false);
     }
 
@@ -720,8 +721,9 @@ internal static class ReadOnlyConversionBuilder {
       ITypeSymbol typeSymbol,
       ISymbol? symbolForAttributeChecks,
       Compilation? compilation = null) {
-    if ((symbolForAttributeChecks ?? typeSymbol)
-        .HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForAttributeChecks?.HasAttribute<KeepMutableTypeAttribute>() ==
+        true ||
+        typeSymbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return false;
     }
 
@@ -777,7 +779,8 @@ internal static class ReadOnlyConversionBuilder {
       ITypeSymbol typeSymbol,
       ISymbol? symbolForChecks,
       Compilation? compilation = null) {
-    if ((symbolForChecks ?? typeSymbol).HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForChecks?.HasAttribute<KeepMutableTypeAttribute>() == true ||
+        typeSymbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return true;
     }
 
@@ -823,7 +826,8 @@ internal static class ReadOnlyConversionBuilder {
       ITypeSymbol typeSymbol,
       ISymbol? symbolForChecks,
       Compilation? compilation = null) {
-    if ((symbolForChecks ?? typeSymbol).HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForChecks?.HasAttribute<KeepMutableTypeAttribute>() == true ||
+        typeSymbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return typeSymbol.IsReferenceType;
     }
 

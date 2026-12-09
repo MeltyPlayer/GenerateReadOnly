@@ -48,7 +48,7 @@ public class ReadOnlyTypeGenerator
       .WriteNamespaceAndParentTypeBlocks(
           typeSymbol,
           () => {
-            var builder = new RoContainerBuilder();
+            var builder = new RoContainerBuilder(semanticModel.Compilation);
             var model = builder.Build(typeSymbol);
             var myReadOnlyInterfaceName = typeSymbol.GetConstInterfaceName();
 
@@ -77,13 +77,32 @@ public class ReadOnlyTypeGenerator
                                   entry.InterfaceMember,
                                   semanticModel,
                                   syntax)))
+                  .GroupBy(x => (x.interfacePrefix, x.entry.InterfaceMember.Signature))
+                  .Select(g => g.First())
                   .OrderBy(x => x.entry.InterfaceMember.Name,
                            StringComparer.Ordinal)
                   .ThenBy(x => x.interfacePrefix, StringComparer.Ordinal)
                   .ToArray();
 
+              var enumerableBridges = model.EnumerableBridges
+                  .Select(b => (
+                              bridge: b,
+                              sourceName: FormatRoType_(
+                                  typeSymbol,
+                                  b.SourceElementType,
+                                  semanticModel,
+                                  syntax),
+                              targetName: FormatRoType_(
+                                  typeSymbol,
+                                  b.TargetElementType,
+                                  semanticModel,
+                                  syntax)))
+                  .OrderBy(x => x.targetName, StringComparer.Ordinal)
+                  .ToArray();
+
               if (generatedMembers.Length == 0 &&
-                  formattedImplementations.Length == 0) {
+                  formattedImplementations.Length == 0 &&
+                  enumerableBridges.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
               } else {
                 sw.EnterBlock(blockPrefix);
@@ -104,6 +123,18 @@ public class ReadOnlyTypeGenerator
                       typeSymbol,
                       entry,
                       interfacePrefix,
+                      semanticModel,
+                      syntax);
+                }
+
+                foreach (var (bridge, sourceName, targetName) in
+                         enumerableBridges) {
+                  WriteEnumerableBridge_(
+                      sw,
+                      typeSymbol,
+                      bridge,
+                      sourceName,
+                      targetName,
                       semanticModel,
                       syntax);
                 }
@@ -130,13 +161,17 @@ public class ReadOnlyTypeGenerator
               var isExternallyVisible = typeSymbol.IsExternallyVisible();
               var parentConstNames =
                   RoContainerBuilder.GetDirectBaseTypeAndInterfaces(typeSymbol)
-                      .Where(i => (i.HasAttribute<GenerateReadOnlyAttribute>() ||
+                      .Select(i => builder.ResolveParentForReadOnlyBaseList(
+                                  i,
+                                  typeSymbol))
+                      .Where(i => i != null &&
+                                  (i.HasAttribute<GenerateReadOnlyAttribute>() ||
                                    RoContainerBuilder.IsTypeAlreadyConst(i)) &&
                                   (!isExternallyVisible ||
                                    i.IsExternallyVisible()))
                       .Select(i => typeSymbol
                                   .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
-                                      i,
+                                      i!,
                                       semanticModel,
                                       syntax))
                       .ToArray();
@@ -187,7 +222,8 @@ public class ReadOnlyTypeGenerator
         ? sourceSymbol.GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
             member.DeclaringContainer,
             semanticModel,
-            syntax)
+            syntax,
+            convertTypeArguments: !member.KeepDeclaringTypeArgsMutable)
         : sourceSymbol.GetQualifiedNameAndGenericsFromCurrentSymbol(
             member.DeclaringContainer,
             semanticModel,
@@ -486,13 +522,15 @@ public class ReadOnlyTypeGenerator
             semanticModel,
             syntax);
 
+        var outTemps = new List<(int Index, string ParamName, string TempName, RoTypeSymbol IfaceParamType, RoTypeSymbol TargetParamType)>();
         var argList = BuildArgumentListString_(
             typeSymbol,
             ifaceMethod.Parameters,
             targetMethod.Parameters,
             entry.CastParametersToTargetType,
             semanticModel,
-            syntax);
+            syntax,
+            outTemps);
         var callExpr =
             $"{accessName}{ifaceMethod.TypeParameters.GetGenericParameters()}({argList})";
         var returnExpr = ifaceMethod.IsReadOnlyInterfaceMember
@@ -507,12 +545,83 @@ public class ReadOnlyTypeGenerator
                 ? $"ref {callExpr}"
                 : callExpr);
 
-        sw.Write(" => ")
-          .Write(returnExpr)
-          .WriteLine(";");
+        if (outTemps.Count == 0) {
+          sw.Write(" => ")
+            .Write(returnExpr)
+            .WriteLine(";");
+        } else {
+          var isVoid = ifaceMethod.ReturnTypeInfo.TypeSymbol.IsType(typeof(void));
+          sw.EnterBlock(" ");
+          if (isVoid) {
+            sw.Write(callExpr).WriteLine(";");
+          } else {
+            sw.Write("var __ro_ret = ").Write(returnExpr).WriteLine(";");
+          }
+
+          foreach (var (_, paramName, tempName, ifaceParamType, _) in outTemps) {
+            var outAssignExpr = ifaceParamType.MakeConst
+                ? ConvertExpression_(
+                    typeSymbol,
+                    ifaceParamType,
+                    tempName,
+                    semanticModel,
+                    syntax)
+                : tempName;
+            sw.Write(paramName).Write(" = ").Write(outAssignExpr).WriteLine(";");
+          }
+
+          if (!isVoid) {
+            sw.WriteLine("return __ro_ret;");
+          }
+
+          sw.ExitBlock();
+        }
         break;
       }
     }
+  }
+
+  private static void WriteEnumerableBridge_(
+      SourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      RoEnumerableBridge bridge,
+      string sourceName,
+      string targetName,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    var sourceEnumerable =
+        $"((System.Collections.Generic.IEnumerable<{sourceName}>) this)";
+    string body;
+    if (bridge.IsCovariantlyConvertible &&
+        ReadOnlyConversionBuilder.BuildConversion(
+            typeSymbol,
+            bridge.TargetElementType.SymbolForAttributeChecks,
+            bridge.SourceElementType.TypeSymbol,
+            "__ro_x0",
+            semanticModel,
+            syntax) is { HasError: false, Expression: "__ro_x0" }) {
+      body = $"{sourceEnumerable}.GetEnumerator()";
+    } else {
+      var itemConversion = ConvertExpression_(
+          typeSymbol,
+          new RoTypeSymbol(
+              bridge.SourceElementType.TypeSymbol,
+              makeConst: true,
+              bridge.TargetElementType.SymbolForAttributeChecks),
+          "__ro_x0",
+          semanticModel,
+          syntax);
+      body =
+          $"global::readOnly.runtime.ReadOnlyAdapters.WrapEnumerable<{sourceName}, {targetName}>({sourceEnumerable}, __ro_x0 => {itemConversion}).GetEnumerator()";
+    }
+
+    sw.Write("System.Collections.Generic.IEnumerator<")
+      .Write(targetName)
+      .Write("> System.Collections.Generic.IEnumerable<")
+      .Write(targetName)
+      .Write(">.GetEnumerator() => ")
+      .Write(body)
+      .WriteLine(";");
   }
 
   private static string ConvertExpression_(
@@ -522,6 +631,10 @@ public class ReadOnlyTypeGenerator
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
       RefKind returnRefKind = RefKind.None) {
+    if (!typeInfo.MakeConst) {
+      return returnRefKind != RefKind.None ? $"ref {expression}" : expression;
+    }
+
     var result = ReadOnlyConversionBuilder.BuildConversion(
         typeSymbol,
         typeInfo.SymbolForAttributeChecks,
@@ -545,7 +658,8 @@ public class ReadOnlyTypeGenerator
       IReadOnlyList<RoParameterInfo> targetParams,
       IReadOnlyList<bool> castParams,
       SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax) {
+      TypeDeclarationSyntax syntax,
+      List<(int Index, string ParamName, string TempName, RoTypeSymbol IfaceParamType, RoTypeSymbol TargetParamType)>? outTemps = null) {
     var sb = new StringBuilder();
     for (var i = 0; i < ifaceParams.Count; ++i) {
       if (i > 0) {
@@ -554,6 +668,23 @@ public class ReadOnlyTypeGenerator
 
       var param = ifaceParams[i];
       var needCast = i < castParams.Count && castParams[i];
+      if (needCast && param.RefKind == RefKind.Out && outTemps != null) {
+        var tempName = $"__ro_p{i}";
+        var targetTypeText = FormatRoType_(
+            typeSymbol,
+            targetParams[i].Type,
+            semanticModel,
+            syntax);
+        sb.Append($"out {targetTypeText} {tempName}");
+        outTemps.Add((
+            i,
+            param.Name.EscapeKeyword(),
+            tempName,
+            param.Type,
+            targetParams[i].Type));
+        continue;
+      }
+
       if (needCast) {
         var targetTypeText = FormatRoType_(
             typeSymbol,

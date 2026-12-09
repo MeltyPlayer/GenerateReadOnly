@@ -21,12 +21,14 @@ internal static class ReadOnlyTypeGeneratorUtil {
           ITypeSymbol referencedSymbol,
           SemanticModel semanticModel,
           TypeDeclarationSyntax sourceDeclarationSyntax,
-          ISymbol? memberSymbol = null)
+          ISymbol? memberSymbol = null,
+          bool convertTypeArguments = true)
     => sourceSymbol.GetQualifiedNameFromCurrentSymbol(
         referencedSymbol,
         memberSymbol,
         (t, s) => ConvertName_(t, s, semanticModel.Compilation),
-        r => GetNamespaceOfType(r, semanticModel, sourceDeclarationSyntax));
+        r => GetNamespaceOfType(r, semanticModel, sourceDeclarationSyntax),
+        convertTypeArguments);
 
   public static string GetQualifiedNameAndGenericsFromCurrentSymbol(
       this ITypeSymbol sourceSymbol,
@@ -131,8 +133,9 @@ internal static class ReadOnlyTypeGeneratorUtil {
                                      ISymbol? symbolForAttributeChecks,
                                      Compilation? compilation = null) {
     var defaultName = typeSymbol.Name.EscapeKeyword();
-    if ((symbolForAttributeChecks ?? typeSymbol)
-        .HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForAttributeChecks?.HasAttribute<KeepMutableTypeAttribute>() ==
+        true ||
+        typeSymbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return defaultName;
     }
 
@@ -327,8 +330,9 @@ internal static class ReadOnlyTypeGeneratorUtil {
 
   public static bool IsCastNeeded(this ITypeSymbol symbol,
                                   ISymbol? symbolForAttributeChecks) {
-    if ((symbolForAttributeChecks ?? symbol)
-        .HasAttribute<KeepMutableTypeAttribute>()) {
+    if (symbolForAttributeChecks?.HasAttribute<KeepMutableTypeAttribute>() ==
+        true ||
+        symbol.HasAttribute<KeepMutableTypeAttribute>()) {
       return false;
     }
 

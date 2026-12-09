@@ -6,6 +6,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 
 using readOnly.generator;
+using readOnly.util.enumerables;
 using readOnly.util.symbols;
 
 namespace readOnly.types;
@@ -25,21 +26,38 @@ internal sealed class RoImplementationEntry(
     = castParametersToTargetType;
 }
 
+internal sealed class RoEnumerableBridge(
+    RoTypeSymbol sourceElementType,
+    RoTypeSymbol targetElementType,
+    bool isCovariantlyConvertible) {
+  public RoTypeSymbol SourceElementType { get; } = sourceElementType;
+  public RoTypeSymbol TargetElementType { get; } = targetElementType;
+  public bool IsCovariantlyConvertible { get; } = isCovariantlyConvertible;
+}
+
 internal sealed class RoGeneratedTypeModel(
     RoContainer mutableContainer,
     RoContainer readOnlyContainer,
-    IReadOnlyList<RoImplementationEntry> explicitImplementations) {
+    IReadOnlyList<RoImplementationEntry> explicitImplementations,
+    IReadOnlyList<RoEnumerableBridge>? enumerableBridges = null) {
   public RoContainer MutableContainer { get; } = mutableContainer;
   public RoContainer ReadOnlyContainer { get; } = readOnlyContainer;
   public IReadOnlyList<RoImplementationEntry> ExplicitImplementations { get; }
     = explicitImplementations;
+  public IReadOnlyList<RoEnumerableBridge> EnumerableBridges { get; }
+    = enumerableBridges ?? [];
 }
 
-internal sealed class RoContainerBuilder {
+internal sealed class RoContainerBuilder(Compilation? compilation = null) {
+  private readonly Compilation? compilation_ = compilation;
   private readonly Dictionary<INamedTypeSymbol, RoGeneratedTypeModel> cache_
+      = new(SymbolEqualityComparer.Default);
+  private readonly Dictionary<INamedTypeSymbol, RoContainer> literalReadOnlyCache_
       = new(SymbolEqualityComparer.Default);
   private readonly HashSet<INamedTypeSymbol> visiting_
       = new(SymbolEqualityComparer.Default);
+  private Dictionary<(string ConstName, int Arity), List<INamedTypeSymbol>>?
+      generatedTypeIndex_;
 
   public RoGeneratedTypeModel Build(INamedTypeSymbol typeSymbol) {
     if (this.cache_.TryGetValue(typeSymbol, out var cached)) {
@@ -70,30 +88,46 @@ internal sealed class RoContainerBuilder {
             typeSymbol.OriginalDefinition);
 
     var directParents = GetDirectBaseTypeAndInterfaces(typeSymbol).ToArray();
-    var parentModels = new List<RoGeneratedTypeModel>(directParents.Length);
+    var isExternallyVisible = typeSymbol.IsExternallyVisible();
+    var mutableParentContainers = new List<IRoContainer>();
+    var readOnlyParentContainers = new List<IRoContainer>();
+
     foreach (var parent in directParents) {
       if (parent.HasAttribute<GenerateReadOnlyAttribute>()) {
-        parentModels.Add(this.Build(parent));
+        var parentModel = this.Build(parent);
+        mutableParentContainers.Add(parentModel.MutableContainer);
+
+        var roParent = this.BuildReadOnlyViewOfParent_(
+            parent,
+            isExternallyVisible);
+        if (roParent != null) {
+          readOnlyParentContainers.Add(roParent);
+        }
+      } else if (!parent.Exists() &&
+                 this.TryResolveGeneratedReadOnlyType(parent, typeSymbol) is { } resolvedMutable) {
+        mutableParentContainers.Add(
+            this.BuildLiteralReadOnlyInterfaceContainer_(resolvedMutable));
+
+        var roParent = this.BuildReadOnlyViewOfParent_(
+            resolvedMutable,
+            isExternallyVisible);
+        if (roParent != null) {
+          readOnlyParentContainers.Add(roParent);
+        }
       } else {
-        parentModels.Add(BuildNonGeneratedParentModel_(parent));
+        var parentModel = BuildNonGeneratedParentModel_(parent);
+        mutableParentContainers.Add(parentModel.MutableContainer);
+
+        if (IsTypeAlreadyConst(parent) &&
+            (!isExternallyVisible || parent.IsExternallyVisible())) {
+          readOnlyParentContainers.Add(parentModel.ReadOnlyContainer);
+        }
       }
     }
 
     var declaredMembers = GetDeclaredInstanceMembers(typeSymbol).ToArray();
 
     // 1. Build ReadOnlyContainer (IReadOnlySelf)
-    var isExternallyVisible = typeSymbol.IsExternallyVisible();
-    var readOnlyParentContainers = new List<IRoContainer>();
-    foreach (var (parentSymbol, parentModel) in directParents.Zip(
-                 parentModels,
-                 (s, m) => (s, m))) {
-      if ((parentSymbol.HasAttribute<GenerateReadOnlyAttribute>() ||
-           IsTypeAlreadyConst(parentSymbol)) &&
-          (!isExternallyVisible || parentSymbol.IsExternallyVisible())) {
-        readOnlyParentContainers.Add(parentModel.ReadOnlyContainer);
-      }
-    }
-
     var readOnlyInheritedMembers =
         CollectTransitiveMembers_(readOnlyParentContainers, includeMutable: false)
             .ToArray();
@@ -122,7 +156,7 @@ internal sealed class RoContainerBuilder {
             .ToArray();
 
     var readOnlyGeneratedMembers = new List<IRoMember>();
-    if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
+    if (!isConstructedGeneric && typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
       var roSignatureSet = new HashSet<RoMemberSignature>(
           readOnlyExplicitMembers.Select(m => m.Signature));
 
@@ -146,6 +180,22 @@ internal sealed class RoContainerBuilder {
       }
     }
 
+    RoGeneratedTypeModel? origModel = null;
+    Dictionary<ITypeParameterSymbol, ITypeSymbol>? substitutionMap = null;
+    if (isConstructedGeneric) {
+      origModel = this.Build(typeSymbol.OriginalDefinition);
+      substitutionMap = BuildTypeParameterMap_(
+          typeSymbol.OriginalDefinition,
+          typeSymbol);
+
+      var substitutedRoGenerated = origModel.ReadOnlyContainer.GeneratedMembers
+          .Select(m => SubstituteMember_(m, typeSymbol, substitutionMap))
+          .ToArray();
+      if (substitutedRoGenerated.Length > 0) {
+        readOnlyGeneratedMembers.AddRange(substitutedRoGenerated);
+      }
+    }
+
     var readOnlyContainer = new RoContainer(
         typeSymbol,
         typeSymbol.GetFullyQualifiedNamespace() ?? "",
@@ -157,8 +207,6 @@ internal sealed class RoContainerBuilder {
         readOnlyInheritedMembers);
 
     // 2. Build MutableContainer (Self)
-    var mutableParentContainers = new List<IRoContainer>(
-        parentModels.Select(m => m.MutableContainer));
     if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
       mutableParentContainers.Add(readOnlyContainer);
     }
@@ -172,31 +220,21 @@ internal sealed class RoContainerBuilder {
         CollectTransitiveMembers_(mutableParentContainers, includeMutable: true)
             .ToArray();
 
-    // Also include substituted generated members if this is a constructed generic
-    // whose OriginalDefinition generates disambiguators.
-    if (isConstructedGeneric) {
-      var origModel = this.Build(typeSymbol.OriginalDefinition);
-      var substitutionMap = BuildTypeParameterMap_(
-          typeSymbol.OriginalDefinition,
-          typeSymbol);
-
-      var substitutedRoGenerated = origModel.ReadOnlyContainer.GeneratedMembers
-          .Select(m => SubstituteMember_(m, typeSymbol, substitutionMap))
-          .Where(m => !readOnlyGeneratedMembers.Any(existing => existing.Signature.Equals(m.Signature)))
-          .ToArray();
-      if (substitutedRoGenerated.Length > 0) {
-        readOnlyGeneratedMembers.AddRange(substitutedRoGenerated);
-      }
-    }
-
     var mutableGeneratedMembers = new List<IRoMember>();
     var explicitImplementations = new List<RoImplementationEntry>();
 
-    if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
+    if (isConstructedGeneric && origModel != null && substitutionMap != null) {
+      mutableGeneratedMembers.AddRange(
+          origModel.MutableContainer.GeneratedMembers.Select(
+              m => SubstituteMember_(m, typeSymbol, substitutionMap)));
+    } else if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
       var allInheritedAndReadOnlySelf =
           mutableInheritedMembers
               .Concat(readOnlyContainer.GetDeclaredAndGeneratedMembers())
-              .GroupBy(m => (m.DeclaringContainer, m.IsReadOnlyInterfaceMember, m.Signature))
+              .GroupBy(m => (m.DeclaringContainer,
+                             m.IsReadOnlyInterfaceMember,
+                             m.KeepDeclaringTypeArgsMutable,
+                             m.Signature))
               .Select(g => g.First())
               .ToArray();
 
@@ -243,8 +281,8 @@ internal sealed class RoContainerBuilder {
         if (targetMember == null) {
           var nonReadOnlyCandidates =
               externalMembers.Where(m => !m.IsReadOnlyInterfaceMember).ToArray();
-          var pool = nonReadOnlyCandidates.Length > 0
-              ? nonReadOnlyCandidates
+          var pool = externalMembers.Length > 0
+              ? externalMembers
               : group.ToArray();
           var winner = PickMostSpecificMember_(pool);
 
@@ -299,6 +337,11 @@ internal sealed class RoContainerBuilder {
       }
     }
 
+    var enumerableBridges = !isConstructedGeneric &&
+                            typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()
+        ? this.CollectEnumerableBridges_(typeSymbol, readOnlyParentContainers)
+        : [];
+
     var mutableContainer = new RoContainer(
         typeSymbol,
         typeSymbol.GetFullyQualifiedNamespace() ?? "",
@@ -312,7 +355,8 @@ internal sealed class RoContainerBuilder {
     return new RoGeneratedTypeModel(
         mutableContainer,
         readOnlyContainer,
-        explicitImplementations);
+        explicitImplementations,
+        enumerableBridges);
   }
 
   private static RoGeneratedTypeModel BuildNonGeneratedParentModel_(
@@ -395,13 +439,15 @@ internal sealed class RoContainerBuilder {
       IReadOnlyList<IRoContainer> directParents,
       bool includeMutable) {
     var visitedContainers =
-        new HashSet<(INamedTypeSymbol Symbol, bool IsReadOnly)>(
+        new HashSet<(INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable)>(
             new ContainerKeyComparer());
     var stack = new Stack<IRoContainer>(directParents.Reverse());
 
     while (stack.Count > 0) {
       var current = stack.Pop();
-      if (!visitedContainers.Add((current.Symbol, current.IsReadOnlyInterface))) {
+      if (!visitedContainers.Add((current.Symbol,
+                                  current.IsReadOnlyInterface,
+                                  current.KeepDeclaringTypeArgsMutable))) {
         continue;
       }
 
@@ -426,7 +472,7 @@ internal sealed class RoContainerBuilder {
     }
   }
 
-  private static List<List<IRoMember>> BuildCollisionGroups_(
+  private List<List<IRoMember>> BuildCollisionGroups_(
       IReadOnlyList<IRoMember> selfMembers,
       IReadOnlyList<IRoMember> inheritedMembers) {
     var exactGroups = new Dictionary<RoMemberSignature, List<IRoMember>>();
@@ -465,7 +511,7 @@ internal sealed class RoContainerBuilder {
             }
 
             var candidate = groupList[j][0];
-            if (ShouldMergeNarrowingGroup_(currentGroup, groupList[j])) {
+            if (this.ShouldMergeNarrowingGroup_(currentGroup, groupList[j])) {
               currentGroup.AddRange(groupList[j]);
               merged[j] = true;
               changed = true;
@@ -480,7 +526,7 @@ internal sealed class RoContainerBuilder {
     return result;
   }
 
-  private static bool ShouldMergeNarrowingGroup_(
+  private bool ShouldMergeNarrowingGroup_(
       List<IRoMember> lhsGroup,
       List<IRoMember> rhsGroup) {
     var lhs = lhsGroup[0];
@@ -501,7 +547,7 @@ internal sealed class RoContainerBuilder {
                 r.UnderlyingSymbol.OriginalDefinition)));
 
     var combined = lhsGroup.Concat(rhsGroup).ToArray();
-    var hasWinner = TryPickSubsumingWinner_(combined, out _);
+    var hasWinner = this.TryPickSubsumingWinner_(combined, out _);
     if (!hasWinner) {
       return false;
     }
@@ -526,7 +572,7 @@ internal sealed class RoContainerBuilder {
     return false;
   }
 
-  private static bool TryPickSubsumingWinner_(
+  private bool TryPickSubsumingWinner_(
       IReadOnlyList<IRoMember> members,
       out IRoMember winner) {
     // Prefer non-ReadOnlyInterfaceMember candidates when types are equally specific.
@@ -535,7 +581,7 @@ internal sealed class RoContainerBuilder {
         .ToArray();
 
     foreach (var candidate in ordered) {
-      if (ordered.All(other => Subsumes_(candidate, other))) {
+      if (ordered.All(other => this.Subsumes_(candidate, other))) {
         winner = candidate;
         return true;
       }
@@ -545,9 +591,9 @@ internal sealed class RoContainerBuilder {
     return false;
   }
 
-  private static IRoMember PickMostSpecificMember_(
+  private IRoMember PickMostSpecificMember_(
       IReadOnlyList<IRoMember> members) {
-    if (TryPickSubsumingWinner_(members, out var winner)) {
+    if (this.TryPickSubsumingWinner_(members, out var winner)) {
       return winner;
     }
 
@@ -558,7 +604,7 @@ internal sealed class RoContainerBuilder {
         .First();
   }
 
-  private static bool Subsumes_(IRoMember specific, IRoMember general) {
+  private bool Subsumes_(IRoMember specific, IRoMember general) {
     if (ReferenceEquals(specific, general)) {
       return true;
     }
@@ -571,7 +617,7 @@ internal sealed class RoContainerBuilder {
 
     var specificReturn = GetReturnRoType_(specific);
     var generalReturn = GetReturnRoType_(general);
-    if (!IsRoTypeConvertibleTo_(specificReturn, generalReturn)) {
+    if (!this.IsRoTypeConvertibleTo_(specificReturn, generalReturn)) {
       return false;
     }
 
@@ -592,11 +638,11 @@ internal sealed class RoContainerBuilder {
         continue;
       }
 
-      if (gp.RefKind is not (RefKind.None or RefKind.In)) {
+      if (gp.RefKind is not (RefKind.None or RefKind.In or RefKind.Out)) {
         return false;
       }
 
-      if (!IsRoTypeConvertibleTo_(sp.Type, gp.Type)) {
+      if (!this.IsRoTypeConvertibleTo_(sp.Type, gp.Type)) {
         return false;
       }
     }
@@ -604,7 +650,7 @@ internal sealed class RoContainerBuilder {
     return true;
   }
 
-  private static RoImplementationEntry CreateImplementationEntry_(
+  private RoImplementationEntry CreateImplementationEntry_(
       IRoMember ifaceMember,
       IRoMember targetMember) {
     var ifaceReturn = GetReturnRoType_(ifaceMember);
@@ -617,7 +663,7 @@ internal sealed class RoContainerBuilder {
         targetMember is IRoProperty targetProp) {
       var ifacePropType = (RoTypeSymbol) ifaceProp.Type;
       var targetPropType = (RoTypeSymbol) targetProp.Type;
-      castSetter = !IsRoTypeConvertibleTo_(ifacePropType, targetPropType);
+      castSetter = !this.IsRoTypeConvertibleTo_(ifacePropType, targetPropType);
     }
 
     var ifaceParams = GetParameterInfos_(ifaceMember);
@@ -626,7 +672,7 @@ internal sealed class RoContainerBuilder {
     for (var i = 0; i < ifaceParams.Count; ++i) {
       var ip = ifaceParams[i].Type;
       var tp = targetParams[i].Type;
-      castParams.Add(!IsRoTypeConvertibleTo_(ip, tp));
+      castParams.Add(!this.IsRoTypeConvertibleTo_(ip, tp));
     }
 
     return new RoImplementationEntry(
@@ -637,7 +683,7 @@ internal sealed class RoContainerBuilder {
         castParams.MoveToImmutable());
   }
 
-  private static bool IsRoTypeConvertibleTo_(
+  private bool IsRoTypeConvertibleTo_(
       RoTypeSymbol source,
       RoTypeSymbol target) {
     var srcSym = source.TypeSymbol.WithNullableAnnotation(NullableAnnotation.None);
@@ -650,18 +696,28 @@ internal sealed class RoContainerBuilder {
       }
 
       if (!source.MakeConst && target.MakeConst) {
-        return srcSym.HasAttribute<GenerateReadOnlyAttribute>() ||
-               srcSym.HasBuiltInReadOnlyType(out _, out _);
+        if (!ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+                srcSym,
+                null,
+                this.compilation_) ||
+            srcSym.HasAttribute<GenerateReadOnlyAttribute>() ||
+            srcSym.HasBuiltInReadOnlyType(out _, out _, this.compilation_)) {
+          return true;
+        }
+      } else {
+        return !ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+            srcSym,
+            null,
+            this.compilation_);
       }
-
-      return false;
     }
 
     if (source.MakeConst && !target.MakeConst) {
       return false;
     }
 
-    if (IsSymbolAssignableTo_(srcSym, tgtSym)) {
+    if (!SymbolEqualityComparer.Default.Equals(srcSym, tgtSym) &&
+        IsSymbolAssignableTo_(srcSym, tgtSym)) {
       return !target.MakeConst ||
              tgtSym.HasAttribute<GenerateReadOnlyAttribute>();
     }
@@ -677,11 +733,11 @@ internal sealed class RoContainerBuilder {
         var srcArg = new RoTypeSymbol(srcNamed.TypeArguments[i], source.MakeConst);
         var tgtArg = new RoTypeSymbol(tgtNamed.TypeArguments[i], target.MakeConst);
         if (variance == VarianceKind.Out) {
-          if (!IsRoTypeConvertibleTo_(srcArg, tgtArg)) {
+          if (!this.IsRoTypeConvertibleTo_(srcArg, tgtArg)) {
             return false;
           }
         } else if (variance == VarianceKind.In) {
-          if (!IsRoTypeConvertibleTo_(tgtArg, srcArg)) {
+          if (!this.IsRoTypeConvertibleTo_(tgtArg, srcArg)) {
             return false;
           }
         } else if (!SymbolEqualityComparer.Default.Equals(
@@ -728,38 +784,57 @@ internal sealed class RoContainerBuilder {
 
   private static int GetDistinctSourceCount_(IEnumerable<IRoMember> members)
     => members
-       .Select(m => (m.DeclaringContainer, m.IsReadOnlyInterfaceMember))
+       .Select(m => (m.DeclaringContainer,
+                     m.IsReadOnlyInterfaceMember,
+                     m.KeepDeclaringTypeArgsMutable))
        .Distinct(new ContainerKeyComparer())
        .Count();
 
-  private static int GetDistinctLogicalSourceCount_(
-      IEnumerable<IRoMember> members)
+  private int GetDistinctLogicalSourceCount_(IEnumerable<IRoMember> members)
     => members
-       .Select(m => GetLogicalContainerKey_(m))
+       .Select(m => this.GetLogicalContainerKey_(m))
        .Distinct(new LogicalContainerKeyComparer())
        .Count();
 
-  private static (INamedTypeSymbol Origin, string TypeArgsKey)
+  private (INamedTypeSymbol Origin, string TypeArgsKey)
       GetLogicalContainerKey_(IRoMember member) {
     var container = member.DeclaringContainer;
-    if (!container.IsGenericType) {
-      return (container.OriginalDefinition, "");
+    var resolved = !container.Exists()
+        ? (this.TryResolveGeneratedReadOnlyType(container) ?? container)
+        : container;
+
+    if (!resolved.IsGenericType) {
+      return (resolved.OriginalDefinition, "");
     }
 
-    // Distinguish ITopType<ITopType> from IReadOnlyTopType<IReadOnlyTopType>
-    // while treating IBase and IReadOnlyBase (when non-generic or matching
-    // readonly-transformed args) as the same logical parent line.
+    var applyReadOnly =
+        member.IsReadOnlyInterfaceMember && !member.KeepDeclaringTypeArgsMutable;
     var argsKey = string.Join(
         ",",
-        container.TypeArguments.Select(arg => {
-          var isConst = member.IsReadOnlyInterfaceMember &&
-                        arg.HasAttribute<GenerateReadOnlyAttribute>();
-          var name = isConst
-              ? arg.GetConstInterfaceName()
-              : arg.Name;
-          return $"{arg.GetFullyQualifiedNamespace()}.{name}";
-        }));
-    return (container.OriginalDefinition, argsKey);
+        resolved.TypeArguments.Select(arg => FormatTypeKey_(arg, applyReadOnly)));
+    return (resolved.OriginalDefinition, argsKey);
+  }
+
+  private static string FormatTypeKey_(ITypeSymbol arg, bool applyReadOnly) {
+    if (arg is INamedTypeSymbol named && named.IsGenericType) {
+      var isConst = applyReadOnly &&
+                    named.HasAttribute<GenerateReadOnlyAttribute>();
+      var baseName = isConst ? named.GetConstInterfaceName() : named.Name;
+      if (applyReadOnly &&
+          arg.HasBuiltInReadOnlyType(out var builtInName, out _)) {
+        baseName = builtInName;
+      }
+
+      var args = string.Join(
+          ",",
+          named.TypeArguments.Select(a => FormatTypeKey_(a, applyReadOnly)));
+      return $"{named.GetFullyQualifiedNamespace()}.{baseName}<{args}>";
+    }
+
+    var useConst = applyReadOnly &&
+                   arg.HasAttribute<GenerateReadOnlyAttribute>();
+    var name = useConst ? arg.GetConstInterfaceName() : arg.Name;
+    return $"{arg.GetFullyQualifiedNamespace()}.{name}";
   }
 
   private static IRoMember CreateRoMember_(
@@ -782,10 +857,13 @@ internal sealed class RoContainerBuilder {
             indexer.ReturnsByRef,
             indexer.ReturnsByRefReadonly,
             isReadOnlyInterface);
+        var origType = indexer.OriginalDefinition.Type;
+        var keepMutable = HasKeepMutableType_(indexer.Type, indexer) ||
+                          HasKeepMutableType_(origType, indexer.OriginalDefinition);
         return new RoIndexer(
             indexer,
             declaringContainer,
-            new RoTypeSymbol(indexer.Type, isReadOnlyInterface, indexer),
+            new RoTypeSymbol(indexer.Type, isReadOnlyInterface && !keepMutable, indexer),
             parameters,
             indexer.GetMethod != null,
             !isReadOnlyInterface && indexer.SetMethod != null,
@@ -799,10 +877,13 @@ internal sealed class RoContainerBuilder {
             property.ReturnsByRef,
             property.ReturnsByRefReadonly,
             isReadOnlyInterface);
+        var origType = property.OriginalDefinition.Type;
+        var keepMutable = HasKeepMutableType_(property.Type, property) ||
+                          HasKeepMutableType_(origType, property.OriginalDefinition);
         return new RoProperty(
             property,
             declaringContainer,
-            new RoTypeSymbol(property.Type, isReadOnlyInterface, property),
+            new RoTypeSymbol(property.Type, isReadOnlyInterface && !keepMutable, property),
             property.GetMethod != null,
             !isReadOnlyInterface && property.SetMethod != null,
             isReadOnlyInterface,
@@ -824,10 +905,13 @@ internal sealed class RoContainerBuilder {
             method.ReturnsByRef,
             method.ReturnsByRefReadonly,
             isReadOnlyInterface);
+        var origRetType = method.OriginalDefinition.ReturnType;
+        var keepMutable = HasKeepMutableType_(method.ReturnType, method) ||
+                          HasKeepMutableType_(origRetType, method.OriginalDefinition);
         return new RoMethod(
             method,
             declaringContainer,
-            new RoTypeSymbol(method.ReturnType, isReadOnlyInterface, method),
+            new RoTypeSymbol(method.ReturnType, isReadOnlyInterface && !keepMutable, method),
             parameters,
             method.TypeParameters,
             isReadOnlyInterface,
@@ -950,25 +1034,41 @@ internal sealed class RoContainerBuilder {
     return dict;
   }
 
-  private static IRoMember SubstituteMember_(
+  private static bool HasKeepMutableType_(
+      ITypeSymbol typeSymbol,
+      ISymbol? symbolForChecks)
+    => symbolForChecks?.HasAttribute<KeepMutableTypeAttribute>() == true ||
+       typeSymbol.HasAttribute<KeepMutableTypeAttribute>();
+
+  private IRoMember SubstituteMember_(
       IRoMember member,
       INamedTypeSymbol declaringContainer,
-      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map) {
+      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map,
+      bool keepTypeParamTypesMutable = false,
+      bool keepDeclaringTypeArgsMutable = false) {
+    var effectiveKeepDeclaringArgs =
+        member.KeepDeclaringTypeArgsMutable || keepDeclaringTypeArgsMutable;
     switch (member) {
       case RoIndexer indexer: {
-        var subType = SubstituteType_(indexer.Type.TypeSymbol, map);
+        var (subType, subMakeConst) = this.SubstituteTypeWithConst_(
+            indexer.Type.TypeSymbol,
+            indexer.Type.MakeConst,
+            indexer.TypeInfo.SymbolForAttributeChecks,
+            map,
+            keepTypeParamTypesMutable);
         var subParams = indexer.Parameters
-            .Select(p => SubstituteParameter_(
+            .Select(p => this.SubstituteParameter_(
                         p,
                         indexer.IsReadOnlyInterfaceMember,
-                        map))
+                        map,
+                        keepTypeParamTypesMutable))
             .ToArray();
         return new RoIndexer(
             (IPropertySymbol) indexer.UnderlyingSymbol,
             declaringContainer,
             new RoTypeSymbol(
                 subType,
-                indexer.Type.MakeConst,
+                subMakeConst,
                 indexer.TypeInfo.SymbolForAttributeChecks),
             subParams,
             indexer.HasGetter,
@@ -976,65 +1076,220 @@ internal sealed class RoContainerBuilder {
             indexer.IsConstMember,
             indexer.IsReadOnlyInterfaceMember,
             indexer.RequiresNewModifier,
-            indexer.ReturnRefKind);
+            indexer.ReturnRefKind,
+            effectiveKeepDeclaringArgs);
       }
       case RoProperty prop: {
-        var subType = SubstituteType_(prop.Type.TypeSymbol, map);
+        var (subType, subMakeConst) = this.SubstituteTypeWithConst_(
+            prop.Type.TypeSymbol,
+            prop.Type.MakeConst,
+            prop.TypeInfo.SymbolForAttributeChecks,
+            map,
+            keepTypeParamTypesMutable);
         return new RoProperty(
             (IPropertySymbol) prop.UnderlyingSymbol,
             declaringContainer,
             new RoTypeSymbol(
                 subType,
-                prop.Type.MakeConst,
+                subMakeConst,
                 prop.TypeInfo.SymbolForAttributeChecks),
             prop.HasGetter,
             prop.HasSetter,
             prop.IsConstMember,
             prop.IsReadOnlyInterfaceMember,
             prop.RequiresNewModifier,
-            prop.ReturnRefKind);
+            prop.ReturnRefKind,
+            effectiveKeepDeclaringArgs);
       }
       case RoMethod method: {
-        var subRet = SubstituteType_(method.ReturnType.TypeSymbol, map);
+        var (subRet, subRetMakeConst) = this.SubstituteTypeWithConst_(
+            method.ReturnType.TypeSymbol,
+            method.ReturnType.MakeConst,
+            method.ReturnTypeInfo.SymbolForAttributeChecks,
+            map,
+            keepTypeParamTypesMutable);
         var subParams = method.Parameters
-            .Select(p => SubstituteParameter_(
+            .Select(p => this.SubstituteParameter_(
                         p,
                         method.IsReadOnlyInterfaceMember,
-                        map))
+                        map,
+                        keepTypeParamTypesMutable))
             .ToArray();
         return new RoMethod(
             (IMethodSymbol) method.UnderlyingSymbol,
             declaringContainer,
             new RoTypeSymbol(
                 subRet,
-                method.ReturnType.MakeConst,
+                subRetMakeConst,
                 method.ReturnTypeInfo.SymbolForAttributeChecks),
             subParams,
             method.TypeParameters,
             method.IsConstMember,
             method.IsReadOnlyInterfaceMember,
             method.RequiresNewModifier,
-            method.ReturnRefKind);
+            method.ReturnRefKind,
+            effectiveKeepDeclaringArgs);
       }
       default:
         return member;
     }
   }
 
-  private static RoParameterInfo SubstituteParameter_(
+  private (ITypeSymbol Type, bool MakeConst) SubstituteTypeWithConst_(
+      ITypeSymbol origType,
+      bool origMakeConst,
+      ISymbol? symbolForChecks,
+      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map,
+      bool keepTypeParamTypesMutable) {
+    if (keepTypeParamTypesMutable && origMakeConst) {
+      if (origType is ITypeParameterSymbol) {
+        return (this.SubstituteType_(origType, map), false);
+      }
+
+      if (this.TrySubstituteLiteralReadOnlyType_(
+              origType,
+              symbolForChecks,
+              map,
+              out var literalSubType)) {
+        return (literalSubType, false);
+      }
+    }
+
+    var subType = this.SubstituteType_(origType, map);
+    if (origType is ITypeParameterSymbol tp &&
+        HasKeepMutableType_(tp, symbolForChecks)) {
+      return (subType, false);
+    }
+
+    return (subType, origMakeConst);
+  }
+
+  private bool TrySubstituteLiteralReadOnlyType_(
+      ITypeSymbol type,
+      ISymbol? symbolForChecks,
+      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map,
+      out ITypeSymbol result) {
+    if (HasKeepMutableType_(type, symbolForChecks)) {
+      result = this.SubstituteType_(type, map);
+      return true;
+    }
+
+    if (type is ITypeParameterSymbol) {
+      result = this.SubstituteType_(type, map);
+      return true;
+    }
+
+    if (type.IsPrimitive(out _) ||
+        type.IsString() ||
+        type.TypeKind == TypeKind.Dynamic ||
+        type.SpecialType is SpecialType.System_Void or SpecialType.System_Object or SpecialType.System_Decimal) {
+      result = type;
+      return true;
+    }
+
+    if (type is INamedTypeSymbol named &&
+        (named.IsType(typeof(ReadOnlySpan<>)) ||
+         named.IsType(typeof(ReadOnlyMemory<>)))) {
+      result = this.SubstituteType_(named, map);
+      return true;
+    }
+
+    if (type is IArrayTypeSymbol array && this.compilation_ != null) {
+      if (this.TrySubstituteLiteralReadOnlyType_(
+              array.ElementType,
+              null,
+              map,
+              out var elemResult)) {
+        result = this.compilation_.CreateArrayTypeSymbol(elemResult, array.Rank)
+            .WithNullableAnnotation(array.NullableAnnotation);
+        return true;
+      }
+
+      result = type;
+      return false;
+    }
+
+    if (type.IsTuple(out var tupleElements) && this.compilation_ != null) {
+      var elems = tupleElements.ToArray();
+      var newTypes = ImmutableArray.CreateBuilder<ITypeSymbol>(elems.Length);
+      var newNames = ImmutableArray.CreateBuilder<string?>(elems.Length);
+      foreach (var e in elems) {
+        if (!this.TrySubstituteLiteralReadOnlyType_(e.Type, null, map, out var subE)) {
+          result = type;
+          return false;
+        }
+        newTypes.Add(subE);
+        newNames.Add(e.IsExplicitlyNamedTupleElement ? e.Name : null);
+      }
+
+      result = this.compilation_.CreateTupleTypeSymbol(
+          newTypes.MoveToImmutable(),
+          newNames.MoveToImmutable());
+      return true;
+    }
+
+    if (this.compilation_ != null &&
+        type is INamedTypeSymbol { IsGenericType: true } generic &&
+        generic.HasBuiltInReadOnlyType(out _, out _, this.compilation_) &&
+        TryConvertToExistingReadOnlySymbol_(generic, this.compilation_, out var roBuiltIn) &&
+        roBuiltIn is INamedTypeSymbol roBuiltInNamed) {
+      result = this.SubstituteType_(roBuiltInNamed, map);
+      return true;
+    }
+
+    if (type is INamedTypeSymbol { IsGenericType: true } constGeneric &&
+        (constGeneric.IsType(typeof(IEnumerable<>)) ||
+         constGeneric.IsType(typeof(IReadOnlyList<>)) ||
+         constGeneric.IsType(typeof(IReadOnlyCollection<>)) ||
+         constGeneric.IsType(typeof(IReadOnlyDictionary<,>)) ||
+         constGeneric.IsType(typeof(Nullable<>)) ||
+         IsTypeAlreadyConst(constGeneric))) {
+      var args = new ITypeSymbol[constGeneric.TypeArguments.Length];
+      for (var i = 0; i < args.Length; ++i) {
+        if (!this.TrySubstituteLiteralReadOnlyType_(
+                constGeneric.TypeArguments[i],
+                constGeneric.TypeParameters[i],
+                map,
+                out args[i])) {
+          result = type;
+          return false;
+        }
+      }
+
+      result = constGeneric.OriginalDefinition
+          .Construct(args)
+          .WithNullableAnnotation(constGeneric.NullableAnnotation);
+      return true;
+    }
+
+    if (type is INamedTypeSymbol nonGen &&
+        !nonGen.HasAttribute<GenerateReadOnlyAttribute>() &&
+        !nonGen.IsGenericType) {
+      result = nonGen;
+      return true;
+    }
+
+    result = type;
+    return false;
+  }
+
+  private RoParameterInfo SubstituteParameter_(
       RoParameterInfo parameter,
       bool isReadOnlyInterfaceMember,
-      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map) {
+      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map,
+      bool keepTypeParamTypesMutable = false) {
     var origType = parameter.Type.TypeSymbol;
-    var subType = SubstituteType_(origType, map);
+    var subType = this.SubstituteType_(origType, map);
     var makeConst = parameter.Type.MakeConst;
-    if (!makeConst &&
-        isReadOnlyInterfaceMember &&
-        origType is ITypeParameterSymbol origTp &&
-        subType is not ITypeParameterSymbol &&
-        !((parameter.Type.SymbolForAttributeChecks ?? origTp)
-              .HasAttribute<KeepMutableTypeAttribute>())) {
-      makeConst = true;
+    if (origType is ITypeParameterSymbol origTp) {
+      if (keepTypeParamTypesMutable ||
+          HasKeepMutableType_(origTp, parameter.Type.SymbolForAttributeChecks)) {
+        makeConst = false;
+      } else if (!makeConst &&
+                 isReadOnlyInterfaceMember &&
+                 subType is not ITypeParameterSymbol) {
+        makeConst = true;
+      }
     }
 
     return new RoParameterInfo(
@@ -1050,7 +1305,7 @@ internal sealed class RoContainerBuilder {
         parameter.ExplicitDefaultValue);
   }
 
-  private static ITypeSymbol SubstituteType_(
+  private ITypeSymbol SubstituteType_(
       ITypeSymbol type,
       IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map) {
     if (type is ITypeParameterSymbol tp && map.TryGetValue(tp, out var repl)) {
@@ -1059,9 +1314,18 @@ internal sealed class RoContainerBuilder {
           : repl;
     }
 
+    if (type is IArrayTypeSymbol array && this.compilation_ != null) {
+      var elemSub = this.SubstituteType_(array.ElementType, map);
+      if (!SymbolEqualityComparer.Default.Equals(elemSub, array.ElementType)) {
+        return this.compilation_.CreateArrayTypeSymbol(elemSub, array.Rank)
+            .WithNullableAnnotation(array.NullableAnnotation);
+      }
+      return type;
+    }
+
     if (type is INamedTypeSymbol { IsGenericType: true } named &&
         named.TypeArguments.Length > 0) {
-      var args = named.TypeArguments.Select(a => SubstituteType_(a, map))
+      var args = named.TypeArguments.Select(a => this.SubstituteType_(a, map))
                       .ToArray();
       return named.OriginalDefinition
                   .Construct(args)
@@ -1146,6 +1410,10 @@ internal sealed class RoContainerBuilder {
   }
 
   public static bool IsTypeAlreadyConst(INamedTypeSymbol typeSymbol) {
+    if (!typeSymbol.Exists()) {
+      return false;
+    }
+
     if (typeSymbol.IsType(typeof(IEnumerable<>))) {
       return true;
     }
@@ -1183,18 +1451,409 @@ internal sealed class RoContainerBuilder {
     return GetDirectBaseTypeAndInterfaces(typeSymbol).All(IsTypeAlreadyConst);
   }
 
+  public INamedTypeSymbol? TryResolveGeneratedReadOnlyType(
+      INamedTypeSymbol symbol,
+      INamedTypeSymbol? contextSymbol = null) {
+    if (this.compilation_ == null ||
+        symbol.Exists() ||
+        !symbol.Name.StartsWith(ReadOnlyTypeGeneratorUtil.PREFIX,
+                                StringComparison.Ordinal)) {
+      return null;
+    }
+
+    if (this.generatedTypeIndex_ == null) {
+      this.generatedTypeIndex_ = new();
+      CollectGeneratedTypes_(
+          this.compilation_.Assembly.GlobalNamespace,
+          this.generatedTypeIndex_);
+    }
+
+    if (!this.generatedTypeIndex_.TryGetValue(
+            (symbol.Name, symbol.Arity),
+            out var candidates) ||
+        candidates.Count == 0) {
+      return null;
+    }
+
+    INamedTypeSymbol? match = null;
+    if (!symbol.ContainingNamespace.IsGlobalNamespace) {
+      var targetNs = symbol.ContainingNamespace.GetFullyQualifiedNamespace();
+      match = candidates.FirstOrDefault(
+          c => string.Equals(
+              c.GetFullyQualifiedNamespace(),
+              targetNs,
+              StringComparison.Ordinal));
+    }
+
+    if (match == null && contextSymbol != null) {
+      var contextNs = contextSymbol.GetFullyQualifiedNamespace();
+      match = candidates.FirstOrDefault(
+          c => string.Equals(
+              c.GetFullyQualifiedNamespace(),
+              contextNs,
+              StringComparison.Ordinal));
+    }
+
+    if (match == null && candidates.Count == 1) {
+      match = candidates[0];
+    }
+
+    if (match == null) {
+      return null;
+    }
+
+    if (symbol.Arity == 0) {
+      return match;
+    }
+
+    var resolvedArgs = new ITypeSymbol[symbol.TypeArguments.Length];
+    for (var i = 0; i < resolvedArgs.Length; ++i) {
+      var arg = symbol.TypeArguments[i];
+      if (arg is INamedTypeSymbol argNamed &&
+          !argNamed.Exists() &&
+          this.TryResolveGeneratedReadOnlyType(argNamed, contextSymbol) is
+              { } resolvedArg) {
+        resolvedArgs[i] = resolvedArg;
+      } else {
+        resolvedArgs[i] = arg;
+      }
+    }
+
+    return match.Construct(resolvedArgs);
+  }
+
+  public INamedTypeSymbol? ResolveParentForReadOnlyBaseList(
+      INamedTypeSymbol parent,
+      INamedTypeSymbol childSymbol) {
+    if (parent.HasAttribute<GenerateReadOnlyAttribute>() ||
+        IsTypeAlreadyConst(parent)) {
+      return parent;
+    }
+
+    return !parent.Exists()
+        ? this.TryResolveGeneratedReadOnlyType(parent, childSymbol)
+        : null;
+  }
+
+  private static void CollectGeneratedTypes_(
+      INamespaceSymbol ns,
+      Dictionary<(string ConstName, int Arity), List<INamedTypeSymbol>> index) {
+    foreach (var memberType in ns.GetTypeMembers()) {
+      CollectGeneratedTypesRecursive_(memberType, index);
+    }
+
+    foreach (var childNs in ns.GetNamespaceMembers()) {
+      CollectGeneratedTypes_(childNs, index);
+    }
+  }
+
+  private static void CollectGeneratedTypesRecursive_(
+      INamedTypeSymbol type,
+      Dictionary<(string ConstName, int Arity), List<INamedTypeSymbol>> index) {
+    if (type.HasAttribute<GenerateReadOnlyAttribute>()) {
+      var key = (type.GetConstInterfaceName(), type.Arity);
+      if (!index.TryGetValue(key, out var list)) {
+        list = [];
+        index[key] = list;
+      }
+      list.Add(type);
+    }
+
+    foreach (var nested in type.GetTypeMembers()) {
+      CollectGeneratedTypesRecursive_(nested, index);
+    }
+  }
+
+  private RoContainer BuildLiteralReadOnlyInterfaceContainer_(
+      INamedTypeSymbol mutableEquiv) {
+    if (this.literalReadOnlyCache_.TryGetValue(mutableEquiv, out var cached)) {
+      return cached;
+    }
+
+    var origModel = this.Build(mutableEquiv.OriginalDefinition);
+    if (!mutableEquiv.IsGenericType ||
+        SymbolEqualityComparer.Default.Equals(
+            mutableEquiv,
+            mutableEquiv.OriginalDefinition)) {
+      return origModel.ReadOnlyContainer;
+    }
+
+    var map = BuildTypeParameterMap_(
+        mutableEquiv.OriginalDefinition,
+        mutableEquiv);
+    var subExplicit = origModel.ReadOnlyContainer.ExplicitMembers
+        .Select(m => SubstituteMember_(
+                    m,
+                    mutableEquiv,
+                    map,
+                    keepTypeParamTypesMutable: true,
+                    keepDeclaringTypeArgsMutable: true))
+        .ToArray();
+    var subGenerated = origModel.ReadOnlyContainer.GeneratedMembers
+        .Select(m => SubstituteMember_(
+                    m,
+                    mutableEquiv,
+                    map,
+                    keepTypeParamTypesMutable: true,
+                    keepDeclaringTypeArgsMutable: true))
+        .ToArray();
+
+    var subParents = new List<IRoContainer>();
+    foreach (var origParent in origModel.ReadOnlyContainer.ParentTypes) {
+      var subParentSym = (INamedTypeSymbol) SubstituteType_(origParent.Symbol, map);
+      if (subParentSym.HasAttribute<GenerateReadOnlyAttribute>()) {
+        subParents.Add(this.BuildLiteralReadOnlyInterfaceContainer_(subParentSym));
+      } else {
+        subParents.Add(BuildNonGeneratedParentModel_(subParentSym).ReadOnlyContainer);
+      }
+    }
+
+    var container = new RoContainer(
+        mutableEquiv,
+        mutableEquiv.GetFullyQualifiedNamespace() ?? "",
+        mutableEquiv.GetConstInterfaceName(),
+        isReadOnlyInterface: true,
+        subParents,
+        subExplicit,
+        subGenerated,
+        [],
+        keepDeclaringTypeArgsMutable: true);
+    this.literalReadOnlyCache_[mutableEquiv] = container;
+    return container;
+  }
+
+  private RoContainer? BuildReadOnlyViewOfParent_(
+      INamedTypeSymbol parent,
+      bool isChildExternallyVisible) {
+    if (isChildExternallyVisible && !parent.IsExternallyVisible()) {
+      return null;
+    }
+
+    if (!parent.IsGenericType || this.compilation_ == null) {
+      return this.Build(parent).ReadOnlyContainer;
+    }
+
+    var origDef = parent.OriginalDefinition;
+    var transformedArgs = new ITypeSymbol[parent.TypeArguments.Length];
+    var changed = false;
+    for (var i = 0; i < parent.TypeArguments.Length; ++i) {
+      var arg = parent.TypeArguments[i];
+      if (!origDef.TypeParameters[i].HasAttribute<KeepMutableTypeAttribute>() &&
+          TryConvertToExistingReadOnlySymbol_(arg, this.compilation_, out var converted)) {
+        transformedArgs[i] = converted;
+        changed = true;
+      } else {
+        transformedArgs[i] = arg;
+      }
+    }
+
+    var effectiveParent = changed ? origDef.Construct(transformedArgs) : parent;
+    return this.Build(effectiveParent).ReadOnlyContainer;
+  }
+
+  private static bool TryConvertToExistingReadOnlySymbol_(
+      ITypeSymbol type,
+      Compilation compilation,
+      out ITypeSymbol converted) {
+    if (type.HasAttribute<KeepMutableTypeAttribute>()) {
+      converted = type;
+      return false;
+    }
+
+    if (type.IsTuple(out var tupleElements)) {
+      var tupleElementArray = tupleElements.ToArray();
+      var changed = false;
+      var newTypes = ImmutableArray.CreateBuilder<ITypeSymbol>(tupleElementArray.Length);
+      var newNames = ImmutableArray.CreateBuilder<string?>(tupleElementArray.Length);
+      foreach (var elem in tupleElementArray) {
+        if (TryConvertToExistingReadOnlySymbol_(elem.Type, compilation, out var c)) {
+          newTypes.Add(c);
+          changed = true;
+        } else {
+          newTypes.Add(elem.Type);
+        }
+        newNames.Add(elem.IsExplicitlyNamedTupleElement ? elem.Name : null);
+      }
+
+      if (changed) {
+        converted = compilation.CreateTupleTypeSymbol(
+            newTypes.MoveToImmutable(),
+            newNames.MoveToImmutable());
+        return true;
+      }
+
+      converted = type;
+      return false;
+    }
+
+    if (type is INamedTypeSymbol named &&
+        named.HasBuiltInReadOnlyType(out _, out _, compilation)) {
+      INamedTypeSymbol? targetDef = null;
+      if (named.IsType(typeof(ISet<>)) ||
+          named.IsType(typeof(HashSet<>)) ||
+          named.IsType(typeof(SortedSet<>))) {
+        targetDef = compilation.GetTypeByMetadataName(
+            "System.Collections.Generic.IReadOnlySet`1");
+      } else if (named.IsType(typeof(IList<>)) || named.IsType(typeof(List<>))) {
+        targetDef = compilation.GetTypeByMetadataName(
+            "System.Collections.Generic.IReadOnlyList`1");
+      } else if (named.IsType(typeof(ICollection<>))) {
+        targetDef = compilation.GetTypeByMetadataName(
+            "System.Collections.Generic.IReadOnlyCollection`1");
+      } else if (named.IsType(typeof(IDictionary<,>)) ||
+                 named.IsType(typeof(Dictionary<,>))) {
+        targetDef = compilation.GetTypeByMetadataName(
+            "System.Collections.Generic.IReadOnlyDictionary`2");
+      } else if (named.IsType(typeof(Memory<>))) {
+        targetDef = compilation.GetTypeByMetadataName("System.ReadOnlyMemory`1");
+      } else if (named.IsType(typeof(Span<>))) {
+        targetDef = compilation.GetTypeByMetadataName("System.ReadOnlySpan`1");
+      }
+
+      if (targetDef != null) {
+        var args = new ITypeSymbol[named.TypeArguments.Length];
+        for (var i = 0; i < args.Length; ++i) {
+          TryConvertToExistingReadOnlySymbol_(
+              named.TypeArguments[i],
+              compilation,
+              out args[i]);
+        }
+
+        converted = targetDef.Construct(args)
+            .WithNullableAnnotation(named.NullableAnnotation);
+        return true;
+      }
+    }
+
+    if (type is INamedTypeSymbol { IsGenericType: true } generic) {
+      var args = new ITypeSymbol[generic.TypeArguments.Length];
+      var changed = false;
+      for (var i = 0; i < args.Length; ++i) {
+        var origArg = generic.TypeArguments[i];
+        if (!generic.OriginalDefinition.TypeParameters[i]
+                .HasAttribute<KeepMutableTypeAttribute>() &&
+            TryConvertToExistingReadOnlySymbol_(origArg, compilation, out var c)) {
+          args[i] = c;
+          changed = true;
+        } else {
+          args[i] = origArg;
+        }
+      }
+
+      if (changed) {
+        converted = generic.OriginalDefinition.Construct(args)
+            .WithNullableAnnotation(generic.NullableAnnotation);
+        return true;
+      }
+    }
+
+    converted = type;
+    return false;
+  }
+
+  private List<RoEnumerableBridge> CollectEnumerableBridges_(
+      INamedTypeSymbol typeSymbol,
+      IReadOnlyList<IRoContainer> readOnlyParentContainers) {
+    var mutableElements = typeSymbol.AllInterfaces
+        .Where(i => i.IsType(typeof(IEnumerable<>)))
+        .Select(i => i.TypeArguments[0])
+        .ToArray();
+    if (mutableElements.Length == 0) {
+      return [];
+    }
+
+    var bridges = new List<RoEnumerableBridge>();
+    var seenKeys = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+
+    foreach (var parent in GetDirectBaseTypeAndInterfaces(typeSymbol)) {
+      if (!parent.IsGenericType) {
+        continue;
+      }
+
+      var hasDirectReadOnly = false;
+      INamedTypeSymbol effectiveParent = parent;
+      if (!parent.Exists() &&
+          this.TryResolveGeneratedReadOnlyType(parent, typeSymbol) is { } resolved) {
+        effectiveParent = resolved;
+        hasDirectReadOnly = true;
+      } else if (!parent.HasAttribute<GenerateReadOnlyAttribute>() &&
+                 !IsTypeAlreadyConst(parent)) {
+        continue;
+      }
+
+      // Check whether this parent transforms any of its own type arguments in IReadOnlySelf.
+      var origDef = effectiveParent.OriginalDefinition;
+      var anyArgChanges = false;
+      for (var i = 0; i < effectiveParent.TypeArguments.Length; ++i) {
+        if (!origDef.TypeParameters[i].HasAttribute<KeepMutableTypeAttribute>() &&
+            ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+                effectiveParent.TypeArguments[i],
+                origDef.TypeParameters[i],
+                this.compilation_)) {
+          anyArgChanges = true;
+          break;
+        }
+      }
+
+      if (!anyArgChanges) {
+        continue;
+      }
+
+      var map = BuildTypeParameterMap_(origDef, effectiveParent);
+      var enumerableIfaces = origDef.Yield()
+          .Concat(origDef.AllInterfaces)
+          .Where(i => i.IsType(typeof(IEnumerable<>)));
+
+      foreach (var origEnum in enumerableIfaces) {
+        var origElem = origEnum.TypeArguments[0];
+        var srcElem = SubstituteType_(origElem, map);
+        var origTp = origElem as ITypeParameterSymbol;
+        if (!ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+                srcElem,
+                origTp,
+                this.compilation_)) {
+          continue;
+        }
+
+        if (origTp?.HasAttribute<KeepMutableTypeAttribute>() == true) {
+          continue;
+        }
+
+        if (hasDirectReadOnly &&
+            !mutableElements.Any(m => SymbolEqualityComparer.Default.Equals(m, srcElem))) {
+          continue;
+        }
+
+        if (seenKeys.Add(srcElem)) {
+          var isCovariantRef = srcElem.IsReferenceType &&
+                               !srcElem.HasBuiltInReadOnlyType(out _, out _, this.compilation_);
+          bridges.Add(new RoEnumerableBridge(
+                          new RoTypeSymbol(srcElem, makeConst: false),
+                          new RoTypeSymbol(srcElem, makeConst: true, origTp),
+                          isCovariantRef));
+        }
+      }
+    }
+
+    return bridges;
+  }
+
   private sealed class ContainerKeyComparer
-      : IEqualityComparer<(INamedTypeSymbol Symbol, bool IsReadOnly)> {
+      : IEqualityComparer<(INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable)> {
     public bool Equals(
-        (INamedTypeSymbol Symbol, bool IsReadOnly) x,
-        (INamedTypeSymbol Symbol, bool IsReadOnly) y)
+        (INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable) x,
+        (INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable) y)
       => x.IsReadOnly == y.IsReadOnly &&
+         x.KeepDeclaringTypeArgsMutable == y.KeepDeclaringTypeArgsMutable &&
          SymbolEqualityComparer.Default.Equals(x.Symbol, y.Symbol);
 
-    public int GetHashCode((INamedTypeSymbol Symbol, bool IsReadOnly) obj) {
+    public int GetHashCode(
+        (INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable) obj) {
       unchecked {
-        return (SymbolEqualityComparer.Default.GetHashCode(obj.Symbol) * 397) ^
-               obj.IsReadOnly.GetHashCode();
+        var hash = SymbolEqualityComparer.Default.GetHashCode(obj.Symbol);
+        hash = (hash * 397) ^ obj.IsReadOnly.GetHashCode();
+        hash = (hash * 397) ^ obj.KeepDeclaringTypeArgsMutable.GetHashCode();
+        return hash;
       }
     }
   }

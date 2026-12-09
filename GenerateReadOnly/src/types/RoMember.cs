@@ -73,31 +73,6 @@ internal sealed class RoMemberSignature : IEquatable<RoMemberSignature> {
            parameters.Select(p => (p.Type.TypeSymbol, p.RefKind))
                      .ToImmutableArray());
 
-  public static RoMemberSignature FromRoMember(IRoMember member) {
-    return member switch {
-        IRoIndexer indexer => new RoMemberSignature(
-            RoMemberKind.Indexer,
-            "this",
-            0,
-            indexer.Parameters
-                   .Select(p => (p.Type.TypeSymbol, p.RefKind))
-                   .ToImmutableArray()),
-        IRoProperty property => new RoMemberSignature(
-            RoMemberKind.Property,
-            property.Name,
-            0,
-            ImmutableArray<(ITypeSymbol, RefKind)>.Empty),
-        IRoMethod method => new RoMemberSignature(
-            RoMemberKind.Method,
-            method.Name,
-            method.TypeParameters.Count,
-            method.Parameters
-                  .Select(p => (p.Type.TypeSymbol, p.RefKind))
-                  .ToImmutableArray()),
-        _ => throw new ArgumentOutOfRangeException(nameof(member))
-    };
-  }
-
   public bool Equals(RoMemberSignature? other) {
     if (other is null) {
       return false;
@@ -159,19 +134,6 @@ internal sealed class RoParameterInfo(
   public bool IsParams { get; } = isParams;
   public bool HasExplicitDefaultValue { get; } = hasExplicitDefaultValue;
   public object? ExplicitDefaultValue { get; } = explicitDefaultValue;
-
-  public static RoParameterInfo FromSymbol(
-      IParameterSymbol parameter,
-      bool makeConst)
-    => new(parameter,
-           parameter.Name,
-           new RoTypeSymbol(parameter.Type, makeConst, parameter),
-           parameter.RefKind,
-           parameter.IsParams,
-           parameter.HasExplicitDefaultValue,
-           parameter.HasExplicitDefaultValue
-               ? parameter.ExplicitDefaultValue
-               : null);
 }
 
 internal interface IRoMember {

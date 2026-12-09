@@ -40,40 +40,6 @@ internal static class ReadOnlyTypeGeneratorUtil {
         null,
         r => GetNamespaceOfType(r, semanticModel, sourceDeclarationSyntax));
 
-  public static string GetGenericsFromCurrentSymbol(
-      this ITypeSymbol sourceSymbol,
-      ITypeSymbol referencedSymbol,
-      SemanticModel semanticModel,
-      TypeDeclarationSyntax sourceDeclarationSyntax) {
-    var sb = new StringBuilder();
-    sb.AppendGenericArgumentsFor(
-        sourceSymbol,
-        referencedSymbol,
-        null,
-        r => GetNamespaceOfType(
-            r,
-            semanticModel,
-            sourceDeclarationSyntax)!);
-    return sb.ToString();
-  }
-
-  public static string GetGenericsOrReadOnlyFromCurrentSymbol(
-      this ITypeSymbol sourceSymbol,
-      ITypeSymbol referencedSymbol,
-      SemanticModel semanticModel,
-      TypeDeclarationSyntax sourceDeclarationSyntax) {
-    var sb = new StringBuilder();
-    sb.AppendGenericArgumentsFor(
-        sourceSymbol,
-        referencedSymbol,
-        (t, s) => ConvertName_(t, s, semanticModel.Compilation),
-        r => GetNamespaceOfType(
-            r,
-            semanticModel,
-            sourceDeclarationSyntax)!);
-    return sb.ToString();
-  }
-
   public static string GetTypeConstraintsOrReadonly(
       this ITypeSymbol sourceSymbol,
       IReadOnlyList<ITypeParameterSymbol> typeParameters,
@@ -350,29 +316,6 @@ internal static class ReadOnlyTypeGeneratorUtil {
     }
 
     sb.Append('>');
-    return sb.ToString();
-  }
-
-  public static string GetCStyleCastToReadOnlyIfNeeded(
-      this ITypeSymbol sourceSymbol,
-      ISymbol? symbolForAttributeChecks,
-      ITypeSymbol symbol,
-      SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax) {
-    // TODO: Only allow casts if generics are covariant, otherwise report
-    // diagnostic error
-    var sb = new StringBuilder();
-    if (symbol.IsCastNeeded(symbolForAttributeChecks)) {
-      sb.Append('(')
-        .Append(
-            sourceSymbol
-                .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
-                    symbol,
-                    semanticModel,
-                    syntax))
-        .Append(")(object) ");
-    }
-
     return sb.ToString();
   }
 

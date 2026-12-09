@@ -10,9 +10,22 @@ namespace readOnly.generator;
 
 internal static class MembersUtil {
   public static IEnumerable<ISymbol> ParseMembers(
-      this INamedTypeSymbol typeSymbol) {
-    return TypeInfoParser
-           .ParseMembers(typeSymbol)
+      this INamedTypeSymbol typeSymbol)
+    => FilterMembers_(TypeInfoParser
+                      .ParseMembers(typeSymbol));
+
+  public static IEnumerable<ISymbol> ParseMembersDeclaredOnly(
+      this INamedTypeSymbol typeSymbol)
+    => FilterMembers_(
+        typeSymbol
+            .GetMembers()
+            .Where(m => !m.IsStatic && !m.Name.Contains("k__BackingField"))
+            .Select(m => (TypeInfoParser.ParseMember(m), m)));
+
+  private static IEnumerable<ISymbol> FilterMembers_(
+      IEnumerable<(TypeInfoParser.ParseStatus parseStatus, ISymbol memberSymbol)>
+          parsedMembers) {
+    return parsedMembers
            .Where(parsedMember => {
                     var (parseStatus, memberSymbol) = parsedMember;
                     if (parseStatus ==

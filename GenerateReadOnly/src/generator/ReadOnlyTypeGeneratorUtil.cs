@@ -168,7 +168,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return defaultName;
     }
 
-    if (typeSymbol.HasBuiltInReadOnlyType_(out var builtInReadOnlyName,
+    if (typeSymbol.HasBuiltInReadOnlyType(out var builtInReadOnlyName,
                                            out _)) {
       return builtInReadOnlyName;
     }
@@ -178,7 +178,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
         : defaultName;
   }
 
-  private static bool HasBuiltInReadOnlyType_(
+  internal static bool HasBuiltInReadOnlyType(
       this ITypeSymbol symbol,
       out string readOnlyName,
       out bool canImplicitlyConvert) {
@@ -374,7 +374,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return true;
     }
 
-    return symbol.HasBuiltInReadOnlyType_(out _,
+    return symbol.HasBuiltInReadOnlyType(out _,
                                           out var canImplicitlyConvert) &&
            !canImplicitlyConvert;
   }

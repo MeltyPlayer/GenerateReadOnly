@@ -1,19 +1,16 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.IO;
 using System.Linq;
+using System.IO;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-using readOnly.data;
-using readOnly.util.enumerables;
+using readOnly.types;
 using readOnly.util.generators;
 using readOnly.util.symbols;
 using readOnly.util.text;
-using readOnly.util.types;
 
 
 namespace readOnly.generator;
@@ -36,67 +33,6 @@ public class ReadOnlyTypeGenerator
                       syntax));
   }
 
-  private class MemberNameAndTypeAndParameters
-      : IComparable<MemberNameAndTypeAndParameters> {
-    public static MemberNameAndTypeAndParameters From(ISymbol memberSymbol)
-      => new() {
-          OriginalSymbol = memberSymbol.OriginalDefinition,
-          Name = memberSymbol.Name,
-          Type = memberSymbol switch {
-              IMethodSymbol methodSymbol     => methodSymbol.ReturnType,
-              IPropertySymbol propertySymbol => propertySymbol.Type,
-          },
-          Parameters = memberSymbol switch {
-              IMethodSymbol methodSymbol     => methodSymbol.Parameters,
-              IPropertySymbol propertySymbol => propertySymbol.Parameters,
-          },
-      };
-
-    private ISymbol OriginalSymbol { get; set; }
-    private string Name { get; set; }
-    private ITypeSymbol Type { get; set; }
-    private ImmutableArray<IParameterSymbol> Parameters { get; set; }
-
-    public override int GetHashCode() => this.OriginalSymbol.GetHashCode();
-
-    public override bool Equals(object? otherObj) {
-      if (otherObj is not MemberNameAndTypeAndParameters other) {
-        return false;
-      }
-
-      return this.OriginalSymbol == other.OriginalSymbol;
-    }
-
-    public int CompareTo(MemberNameAndTypeAndParameters? other) {
-      var stringCompare = this.Name.CompareTo(other.Name);
-      if (stringCompare != 0) {
-        return stringCompare;
-      }
-
-      var typeCompare = this.Type == other.Type;
-      if (!typeCompare) {
-        return 1;
-      }
-
-      var paramsLengthCompare
-          = this.Parameters.Length.CompareTo(other.Parameters.Length);
-      if (paramsLengthCompare != 0) {
-        return paramsLengthCompare;
-      }
-
-      foreach (var (lhs, rhs) in this.Parameters.Zip(
-                   other.Parameters,
-                   (lhs, rhs) => (lhs, rhs))) {
-        var paramEqual = lhs == rhs;
-        if (!paramEqual) {
-          return 1;
-        }
-      }
-
-      return 0;
-    }
-  }
-
   public static string GenerateSourceForNamedType(
       INamedTypeSymbol typeSymbol,
       SemanticModel semanticModel,
@@ -109,74 +45,16 @@ public class ReadOnlyTypeGenerator
       .WriteNamespaceAndParentTypeBlocks(
           typeSymbol,
           () => {
-            var myMembers = typeSymbol.ParseMembers().ToArray();
-            var overlapMembers
-                = new SetDictionary<MemberNameAndTypeAndParameters, (
-                    bool isSelf,
-                    INamedTypeSymbol source,
-                    bool makeConst,
-                    string fullyQualifiedParentName,
-                    string generics,
-                    ISymbol propertyOrMethod)>();
-
+            var builder = new RoContainerBuilder(semanticModel, syntax);
+            var model = builder.Build(typeSymbol);
             var myReadOnlyInterfaceName = typeSymbol.GetConstInterfaceName();
-            var myConstMembers = myMembers.WhereApplicableForConst().ToArray();
-            foreach (var (isSelf, parentType) in (true, typeSymbol)
-                                                 .Yield()
-                                                 .Concat(
-                                                     GetAllParentTypes_(
-                                                             typeSymbol)
-                                                         .Select(t => (
-                                                             false, t)))) {
-              var parentFullyQualifiedName = isSelf
-                  ? ""
-                  : typeSymbol
-                      .GetQualifiedNameAndGenericsFromCurrentSymbol(
-                          parentType,
-                          semanticModel,
-                          syntax);
-              var parentReadOnlyInterfaceFullyQualifiedName =
-                  isSelf
-                      ? myReadOnlyInterfaceName +
-                        typeSymbol.GetGenericParameters()
-                      : typeSymbol
-                          .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
-                              parentType,
-                              semanticModel,
-                              syntax);
 
-              var generics
-                  = typeSymbol.GetGenericsFromCurrentSymbol(
-                      parentType,
-                      semanticModel,
-                      syntax);
-              var readOnlyGenerics
-                  = typeSymbol.GetGenericsOrReadOnlyFromCurrentSymbol(
-                      parentType,
-                      semanticModel,
-                      syntax);
+            var roMembers = model.ReadOnlyContainer
+                .GetDeclaredAndGeneratedMembers()
+                .OrderBy(m => m.Name, StringComparer.Ordinal)
+                .ToArray();
 
-              var parentMembers = parentType.ParseMembers().ToArray();
-              foreach (var parentMember in parentMembers) {
-                var key = MemberNameAndTypeAndParameters.From(parentMember);
-
-                overlapMembers.Add(
-                    key,
-                    (isSelf, parentType, false, parentFullyQualifiedName,
-                     generics, parentMember));
-
-                if (parentMember.IsApplicableForConst()) {
-                  overlapMembers.Add(
-                      key,
-                      (false, parentType, true,
-                       parentReadOnlyInterfaceFullyQualifiedName,
-                       readOnlyGenerics,
-                       parentMember));
-                }
-              }
-            }
-
-            // Class
+            // Class / Struct / Interface partial declaration
             {
               var blockPrefix =
                   typeSymbol.GetQualifiersAndNameAndGenericParametersFor() +
@@ -184,115 +62,47 @@ public class ReadOnlyTypeGenerator
                   typeSymbol.GetNameAndGenericParametersFor(
                       myReadOnlyInterfaceName);
 
-              var trueOverlapMembers
-                  = overlapMembers
-                    .GetPairs()
-                    .Select(kvp => {
-                              var set = kvp.value;
-                              var hasSelf
-                                  = set.Any(t => t.source == typeSymbol);
+              var generatedMembers = model.MutableContainer.GeneratedMembers
+                  .OrderBy(m => m.Name, StringComparer.Ordinal)
+                  .ToArray();
 
-                              var keepType = set.Count > 1 &&
-                                             (hasSelf ||
-                                              set.Select(t => (t.source,
-                                                   t.generics))
-                                                 .Distinct()
-                                                 .Count() >
-                                              1);
+              var formattedImplementations = model.ExplicitImplementations
+                  .Select(entry => (
+                              entry,
+                              interfacePrefix: FormatDeclaringInterface_(
+                                  typeSymbol,
+                                  entry.InterfaceMember,
+                                  semanticModel,
+                                  syntax)))
+                  .OrderBy(x => x.entry.InterfaceMember.Name,
+                           StringComparer.Ordinal)
+                  .ThenBy(x => x.interfacePrefix, StringComparer.Ordinal)
+                  .ToArray();
 
-                              return (kvp, hasSelf, keepType);
-                            })
-                    .Where(t => t.keepType)
-                    .OrderBy(t => t.kvp.key)
-                    .ToArray();
-
-              if (trueOverlapMembers.Length == 0) {
+              if (generatedMembers.Length == 0 &&
+                  formattedImplementations.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
               } else {
                 sw.EnterBlock(blockPrefix);
 
-                foreach (var (kvp, hasSelf, _) in trueOverlapMembers) {
-                  var (_, overlapMember) = kvp;
+                foreach (var generatedMember in generatedMembers) {
+                  WriteSynthesizedDisambiguator_(
+                      sw,
+                      typeSymbol,
+                      generatedMember,
+                      semanticModel,
+                      syntax);
+                }
 
-                  if (!hasSelf) {
-                    var nonConstProperties
-                        = overlapMember.Where(t => t is {
-                                           makeConst: false,
-                                           propertyOrMethod: IPropertySymbol
-                                       })
-                                       .OrderByDescending(p => (p.propertyOrMethod as IPropertySymbol)!.Type.AllInterfaces.Length)
-                                       .ToArray();
-
-                    if (nonConstProperties.Length > 0) {
-                      var propertySymbol
-                          = (nonConstProperties[0].propertyOrMethod as
-                              IPropertySymbol)!;
-
-                      if (!typeSymbol.IsInterface()) {
-                        sw.Write(SymbolTypeUtil.AccessibilityToModifier(
-                                     typeSymbol.DeclaredAccessibility))
-                          .Write(" ");
-                      }
-
-                      sw.Write(typeSymbol
-                                   .GetQualifiedNameAndGenericsFromCurrentSymbol(
-                                       propertySymbol.Type,
-                                       semanticModel,
-                                       syntax,
-                                       propertySymbol))
-                        .Write(" ");
-
-                      var isIndexer = propertySymbol.IsIndexer;
-                      var indexerParameterSymbols = propertySymbol.Parameters;
-
-                      if (!isIndexer) {
-                        sw.Write(propertySymbol.Name.EscapeKeyword());
-                      } else {
-                        sw.Write("this[");
-                        for (var i = 0;
-                             i < indexerParameterSymbols.Length;
-                             ++i) {
-                          if (i > 0) {
-                            sw.Write(", ");
-                          }
-
-                          var parameterSymbol = indexerParameterSymbols[i];
-                          sw.Write(
-                                typeSymbol
-                                    .GetQualifiedNameAndGenericsFromCurrentSymbol(
-                                        parameterSymbol.Type,
-                                        semanticModel,
-                                        syntax,
-                                        parameterSymbol))
-                            .Write(" ")
-                            .Write(parameterSymbol.Name.EscapeKeyword());
-                        }
-
-                        sw.Write("]");
-                      }
-
-                      sw.WriteLine(" { get; set; }");
-                    }
-                  }
-
-                  foreach (var (isSelf, _, makeConst, fullyQualifiedParentName,
-                               _,
-                               memberSymbol) in
-                           overlapMember
-                               .OrderBy(m => m.fullyQualifiedParentName)) {
-                    if (isSelf) {
-                      continue;
-                    }
-
-                    WriteMember_(
-                        sw,
-                        typeSymbol,
-                        memberSymbol,
-                        makeConst,
-                        semanticModel,
-                        syntax,
-                        fullyQualifiedParentName);
-                  }
+                foreach (var (entry, interfacePrefix) in
+                         formattedImplementations) {
+                  WriteExplicitImplementation_(
+                      sw,
+                      typeSymbol,
+                      entry,
+                      interfacePrefix,
+                      semanticModel,
+                      syntax);
                 }
 
                 sw.ExitBlock();
@@ -300,7 +110,7 @@ public class ReadOnlyTypeGenerator
             }
             sw.WriteLine("");
 
-            // Interface
+            // Interface (IReadOnly*)
             {
               sw.Write(
                   SymbolTypeUtil.AccessibilityToModifier(
@@ -308,14 +118,16 @@ public class ReadOnlyTypeGenerator
               sw.Write(" partial interface ");
 
               var blockPrefix = myReadOnlyInterfaceName;
-              blockPrefix
-                  += typeSymbol
-                      .GetGenericParametersWithVarianceForReadOnlyVersion(
-                          myConstMembers);
+              var underlyingConstSymbols =
+                  roMembers.Select(m => m.UnderlyingSymbol).ToArray();
+              blockPrefix += typeSymbol
+                  .GetGenericParametersWithVarianceForReadOnlyVersion(
+                      underlyingConstSymbols);
+
               var parentConstNames =
-                  GetDirectBaseTypeAndInterfaces_(typeSymbol)
+                  RoContainerBuilder.GetDirectBaseTypeAndInterfaces(typeSymbol)
                       .Where(i => i.HasAttribute<GenerateReadOnlyAttribute>() ||
-                                  IsTypeAlreadyConst_(i))
+                                  RoContainerBuilder.IsTypeAlreadyConst(i))
                       .Select(i => typeSymbol
                                   .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
                                       i,
@@ -331,18 +143,17 @@ public class ReadOnlyTypeGenerator
                   semanticModel,
                   syntax);
 
-              if (myConstMembers.Length == 0) {
+              if (roMembers.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
               } else {
                 sw.EnterBlock(blockPrefix);
-                foreach (var constMember in
-                         myConstMembers.OrderBy(m => m.Name)) {
-                  WriteMember_(sw,
-                               typeSymbol,
-                               constMember,
-                               true,
-                               semanticModel,
-                               syntax);
+                foreach (var roMember in roMembers) {
+                  WriteInterfaceMemberDeclaration_(
+                      sw,
+                      typeSymbol,
+                      roMember,
+                      semanticModel,
+                      syntax);
                 }
 
                 sw.ExitBlock();
@@ -353,339 +164,465 @@ public class ReadOnlyTypeGenerator
     return sb.ToString();
   }
 
-  private static bool IsTypeAlreadyConst_(INamedTypeSymbol typeSymbol) {
-    if (typeSymbol.IsType(typeof(IEnumerable<>))) {
-      return true;
+  private static string FormatDeclaringInterface_(
+      INamedTypeSymbol sourceSymbol,
+      IRoMember member,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    if (member.IsReadOnlyInterfaceMember &&
+        SymbolEqualityComparer.Default.Equals(
+            member.DeclaringContainer,
+            sourceSymbol)) {
+      return sourceSymbol.GetConstInterfaceName() +
+             sourceSymbol.GetGenericParameters();
     }
 
-    foreach (var parsedMember in TypeInfoParser.ParseMembers(
-                 typeSymbol)) {
-      var (parseStatus, memberSymbol) = parsedMember;
-      if (parseStatus ==
-          TypeInfoParser.ParseStatus.NOT_A_FIELD_OR_PROPERTY_OR_METHOD) {
-        continue;
-      }
-
-      if (memberSymbol.DeclaredAccessibility is not (Accessibility.Public
-          or Accessibility.Internal)) {
-        continue;
-      }
-
-      if (memberSymbol is IFieldSymbol) {
-        continue;
-      }
-
-      if (memberSymbol is IPropertySymbol { IsReadOnly: true }) {
-        continue;
-      }
-
-      if (memberSymbol is IMethodSymbol &&
-          (memberSymbol.Name.StartsWith("get_") ||
-           memberSymbol.HasAttribute<ConstAttribute>())) {
-        continue;
-      }
-
-      return false;
-    }
-
-    return GetDirectBaseTypeAndInterfaces_(typeSymbol)
-        .All(IsTypeAlreadyConst_);
+    return member.IsReadOnlyInterfaceMember
+        ? sourceSymbol.GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+            member.DeclaringContainer,
+            semanticModel,
+            syntax)
+        : sourceSymbol.GetQualifiedNameAndGenericsFromCurrentSymbol(
+            member.DeclaringContainer,
+            semanticModel,
+            syntax);
   }
 
-  private static void WriteMember_(
+  private static string FormatRoType_(
+      INamedTypeSymbol sourceSymbol,
+      RoTypeSymbol type,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax)
+    => type.MakeConst
+        ? sourceSymbol.GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+            type.TypeSymbol,
+            semanticModel,
+            syntax,
+            type.SymbolForAttributeChecks)
+        : sourceSymbol.GetQualifiedNameAndGenericsFromCurrentSymbol(
+            type.TypeSymbol,
+            semanticModel,
+            syntax,
+            type.SymbolForAttributeChecks);
+
+  private static void WriteSynthesizedDisambiguator_(
       ISourceWriter sw,
       INamedTypeSymbol typeSymbol,
-      ISymbol memberSymbol,
-      bool makeConst,
+      IRoMember member,
       SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax,
-      string? interfaceName = null) {
-    var returnType = memberSymbol switch {
-        IMethodSymbol methodSymbol     => methodSymbol.ReturnType,
-        IPropertySymbol propertySymbol => propertySymbol.Type,
-    };
-
-    if (interfaceName == null) {
+      TypeDeclarationSyntax syntax) {
+    var isInterface = typeSymbol.IsInterface();
+    if (isInterface) {
+      sw.Write("public new ");
+    } else {
       sw.Write(SymbolTypeUtil.AccessibilityToModifier(
                    typeSymbol.DeclaredAccessibility))
         .Write(" ");
     }
 
-    sw.Write(
-        makeConst
-            ? typeSymbol
-                .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
-                    returnType,
-                    semanticModel,
-                    syntax,
-                    memberSymbol)
-            : typeSymbol
-                .GetQualifiedNameAndGenericsFromCurrentSymbol(
-                    returnType,
-                    semanticModel,
-                    syntax,
-                    memberSymbol));
-    sw.Write(" ");
-
-    if (interfaceName != null) {
-      sw.Write(interfaceName).Write(".");
-    }
-
-    // Property
-    switch (memberSymbol) {
-      case IPropertySymbol propertySymbol: {
-        var isIndexer = propertySymbol.IsIndexer;
-        var indexerParameterSymbols = propertySymbol.Parameters;
-
-        var propertyAccessName = propertySymbol.Name;
-        if (!isIndexer) {
-          propertyAccessName = propertyAccessName.EscapeKeyword();
-          sw.Write(propertyAccessName);
-        } else {
-          propertyAccessName = "this";
-          sw.Write("this[");
-          for (var i = 0; i < indexerParameterSymbols.Length; ++i) {
-            if (i > 0) {
-              sw.Write(", ");
-            }
-
-            var parameterSymbol = indexerParameterSymbols[i];
-            sw.Write(
-                  typeSymbol.GetQualifiedNameAndGenericsFromCurrentSymbol(
-                      parameterSymbol.Type,
-                      semanticModel,
-                      syntax,
-                      parameterSymbol))
-              .Write(" ")
-              .Write(parameterSymbol.Name.EscapeKeyword());
-          }
-
-          sw.Write("]");
-        }
-
-        if (interfaceName == null) {
-          sw.WriteLine(" { get; }");
-        } else {
-          var getOnly = makeConst || propertySymbol.SetMethod == null;
-
-          if (!getOnly) {
-            sw.EnterBlock(" ");
-          }
-
-          if (propertySymbol.GetMethod != null) {
-            if (!getOnly) {
-              sw.Write("get");
-            }
-
-            sw.Write(" => ")
-              .Write(typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
-                         memberSymbol,
-                         returnType,
-                         semanticModel,
-                         syntax))
-              .Write(propertyAccessName);
-
-            if (isIndexer) {
-              sw.Write("[");
-              for (var i = 0; i < indexerParameterSymbols.Length; ++i) {
-                if (i > 0) {
-                  sw.Write(", ");
-                }
-
-                var parameterSymbol = indexerParameterSymbols[i];
-                sw.Write(parameterSymbol.Name.EscapeKeyword());
-              }
-
-              sw.Write("]");
-            }
-
-            sw.WriteLine(";");
-          }
-
-          if (!getOnly && propertySymbol.SetMethod != null) {
-            sw.Write("set => ")
-              .Write(propertyAccessName);
-
-            if (isIndexer) {
-              sw.Write("[");
-              for (var i = 0; i < indexerParameterSymbols.Length; ++i) {
-                if (i > 0) {
-                  sw.Write(", ");
-                }
-
-                var parameterSymbol = indexerParameterSymbols[i];
-                sw.Write(parameterSymbol.Name.EscapeKeyword());
-              }
-
-              sw.Write("]");
-            }
-
-            sw.WriteLine(" = value;");
-          }
-
-          if (!getOnly) {
-            sw.ExitBlock();
-          }
-        }
-
+    switch (member) {
+      case RoProperty prop: {
+        sw.Write(FormatRoType_(typeSymbol, prop.TypeInfo, semanticModel, syntax))
+          .Write(" ")
+          .Write(prop.Name.EscapeKeyword())
+          .WriteLine(prop.HasSetter ? " { get; set; }" : " { get; }");
         break;
       }
-      case IMethodSymbol methodSymbol: {
-        var accessName = memberSymbol.Name.EscapeKeyword();
-        sw.Write(accessName);
-        sw.Write(methodSymbol.TypeParameters.GetGenericParameters());
-        sw.Write("(");
+      case RoIndexer indexer: {
+        sw.Write(FormatRoType_(typeSymbol, indexer.TypeInfo, semanticModel, syntax))
+          .Write(" ");
+        WriteIndexerSignature_(
+            sw,
+            typeSymbol,
+            indexer.Parameters,
+            semanticModel,
+            syntax);
+        sw.WriteLine(indexer.HasSetter ? " { get; set; }" : " { get; }");
+        break;
+      }
+      case RoMethod method: {
+        sw.Write(FormatRoType_(
+                     typeSymbol,
+                     method.ReturnTypeInfo,
+                     semanticModel,
+                     syntax))
+          .Write(" ");
+        WriteMethodSignature_(
+            sw,
+            typeSymbol,
+            method,
+            includeDefaultValues: false,
+            semanticModel,
+            syntax);
+        sw.Write(typeSymbol.GetTypeConstraintsOrReadonly(
+                     method.TypeParameters,
+                     semanticModel,
+                     syntax))
+          .WriteLine(";");
+        break;
+      }
+    }
+  }
 
-        for (var i = 0; i < methodSymbol.Parameters.Length; ++i) {
-          if (i > 0) {
-            sw.Write(", ");
-          }
+  private static void WriteInterfaceMemberDeclaration_(
+      ISourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      IRoMember member,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    sw.Write(SymbolTypeUtil.AccessibilityToModifier(
+                 typeSymbol.DeclaredAccessibility))
+      .Write(" ");
+    if (member.RequiresNewModifier) {
+      sw.Write("new ");
+    }
 
-          var parameterSymbol = methodSymbol.Parameters[i];
-          if (parameterSymbol.IsParams) {
-            sw.Write("params ");
-          }
+    switch (member) {
+      case RoProperty prop: {
+        sw.Write(FormatRoType_(typeSymbol, prop.TypeInfo, semanticModel, syntax))
+          .Write(" ")
+          .Write(prop.Name.EscapeKeyword())
+          .WriteLine(" { get; }");
+        break;
+      }
+      case RoIndexer indexer: {
+        sw.Write(FormatRoType_(typeSymbol, indexer.TypeInfo, semanticModel, syntax))
+          .Write(" ");
+        WriteIndexerSignature_(
+            sw,
+            typeSymbol,
+            indexer.Parameters,
+            semanticModel,
+            syntax);
+        sw.WriteLine(" { get; }");
+        break;
+      }
+      case RoMethod method: {
+        sw.Write(FormatRoType_(
+                     typeSymbol,
+                     method.ReturnTypeInfo,
+                     semanticModel,
+                     syntax))
+          .Write(" ");
+        WriteMethodSignature_(
+            sw,
+            typeSymbol,
+            method,
+            includeDefaultValues: true,
+            semanticModel,
+            syntax);
+        sw.Write(typeSymbol.GetTypeConstraintsOrReadonly(
+                     method.TypeParameters,
+                     semanticModel,
+                     syntax))
+          .WriteLine(";");
+        break;
+      }
+    }
+  }
 
-          var refKindString = parameterSymbol.RefKind.GetRefKindString();
-          if (refKindString.Length > 0) {
-            sw.Write(refKindString).Write(" ");
-          }
+  private static void WriteExplicitImplementation_(
+      ISourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      RoImplementationEntry entry,
+      string interfacePrefix,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    var ifaceMember = entry.InterfaceMember;
+    var targetMember = entry.TargetMember;
 
-          sw.Write(
-                typeSymbol.GetQualifiedNameAndGenericsFromCurrentSymbol(
-                    parameterSymbol.Type,
-                    semanticModel,
-                    syntax,
-                    parameterSymbol))
-            .Write(" ")
-            .Write(parameterSymbol.Name.EscapeKeyword());
+    switch (ifaceMember) {
+      case RoProperty ifaceProp: {
+        var targetProp = (RoProperty) targetMember;
+        sw.Write(FormatRoType_(
+                     typeSymbol,
+                     ifaceProp.TypeInfo,
+                     semanticModel,
+                     syntax))
+          .Write(" ")
+          .Write(interfacePrefix)
+          .Write(".")
+          .Write(ifaceProp.Name.EscapeKeyword());
 
+        var targetName = targetProp.Name.EscapeKeyword();
+        var castPrefix = entry.CastReturnToReadOnly
+            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
+                ifaceProp.TypeInfo.SymbolForAttributeChecks,
+                ifaceProp.TypeInfo.TypeSymbol,
+                semanticModel,
+                syntax)
+            : "";
 
-          if (interfaceName == null &&
-              parameterSymbol.HasExplicitDefaultValue) {
-            var defaultValueType = parameterSymbol.Type.UnwrapNullable();
-
-            sw.Write(" = ");
-
-            var explicitDefaultValue = parameterSymbol.ExplicitDefaultValue;
-            if (defaultValueType.IsEnum() &&
-                explicitDefaultValue != null) {
-              sw.Write(
-                  $"({typeSymbol.GetQualifiedNameFromCurrentSymbol(defaultValueType)}) {explicitDefaultValue}");
-            } else {
-              switch (explicitDefaultValue) {
-                case null:
-                  sw.Write("null");
-                  break;
-                case char:
-                  sw.Write($"'{explicitDefaultValue}'");
-                  break;
-                case string:
-                  sw.Write($"\"{explicitDefaultValue}\"");
-                  break;
-                case bool boolValue:
-                  sw.Write(boolValue ? "true" : "false");
-                  break;
-                default:
-                  sw.Write(explicitDefaultValue.ToString());
-                  break;
-              }
-            }
-          }
-        }
-
-        sw.Write(")");
-
-        if (interfaceName == null) {
-          sw.Write(typeSymbol.GetTypeConstraintsOrReadonly(
-                       methodSymbol.TypeParameters,
-                       semanticModel,
-                       syntax));
-        }
-
-        if (interfaceName == null) {
-          sw.WriteLine(";");
-        } else {
+        if (!ifaceProp.HasSetter) {
           sw.Write(" => ")
-            .Write(makeConst
-                       ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
-                           memberSymbol,
-                           methodSymbol.ReturnType,
-                           semanticModel,
-                           syntax)
-                       : "")
-            .Write(accessName)
-            .Write(methodSymbol.TypeParameters.GetGenericParameters())
-            .Write("(");
-          for (var i = 0; i < methodSymbol.Parameters.Length; ++i) {
-            if (i > 0) {
-              sw.Write(", ");
-            }
-
-            var parameterSymbol = methodSymbol.Parameters[i];
-
-            var refKindString = parameterSymbol.RefKind.GetRefKindString();
-            if (refKindString.Length > 0) {
-              sw.Write(refKindString).Write(" ");
-            }
-
-            sw.Write(parameterSymbol.Name.EscapeKeyword());
+            .Write(castPrefix)
+            .Write(targetName)
+            .WriteLine(";");
+        } else {
+          sw.EnterBlock(" ");
+          if (ifaceProp.HasGetter) {
+            sw.Write("get => ")
+              .Write(castPrefix)
+              .Write(targetName)
+              .WriteLine(";");
           }
 
-          sw.WriteLine(");");
+          var setterCast = entry.CastSetterValueToTargetType
+              ? $"({FormatRoType_(typeSymbol, targetProp.TypeInfo, semanticModel, syntax)}) "
+              : "";
+          sw.Write("set => ")
+            .Write(targetName)
+            .Write(" = ")
+            .Write(setterCast)
+            .WriteLine("value;");
+          sw.ExitBlock();
         }
+        break;
+      }
+      case RoIndexer ifaceIndexer: {
+        var targetIndexer = (RoIndexer) targetMember;
+        sw.Write(FormatRoType_(
+                     typeSymbol,
+                     ifaceIndexer.TypeInfo,
+                     semanticModel,
+                     syntax))
+          .Write(" ")
+          .Write(interfacePrefix)
+          .Write(".");
+        WriteIndexerSignature_(
+            sw,
+            typeSymbol,
+            ifaceIndexer.Parameters,
+            semanticModel,
+            syntax);
 
+        var castPrefix = entry.CastReturnToReadOnly
+            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
+                ifaceIndexer.TypeInfo.SymbolForAttributeChecks,
+                ifaceIndexer.TypeInfo.TypeSymbol,
+                semanticModel,
+                syntax)
+            : "";
+
+        if (!ifaceIndexer.HasSetter) {
+          sw.Write(" => ")
+            .Write(castPrefix)
+            .Write("this[");
+          WriteArgumentList_(
+              sw,
+              typeSymbol,
+              ifaceIndexer.Parameters,
+              targetIndexer.Parameters,
+              entry.CastParametersToTargetType,
+              semanticModel,
+              syntax);
+          sw.WriteLine("];");
+        } else {
+          sw.EnterBlock(" ");
+          if (ifaceIndexer.HasGetter) {
+            sw.Write("get => ")
+              .Write(castPrefix)
+              .Write("this[");
+            WriteArgumentList_(
+                sw,
+                typeSymbol,
+                ifaceIndexer.Parameters,
+                targetIndexer.Parameters,
+                entry.CastParametersToTargetType,
+                semanticModel,
+                syntax);
+            sw.WriteLine("];");
+          }
+
+          var setterCast = entry.CastSetterValueToTargetType
+              ? $"({FormatRoType_(typeSymbol, targetIndexer.TypeInfo, semanticModel, syntax)}) "
+              : "";
+          sw.Write("set => this[");
+          WriteArgumentList_(
+              sw,
+              typeSymbol,
+              ifaceIndexer.Parameters,
+              targetIndexer.Parameters,
+              entry.CastParametersToTargetType,
+              semanticModel,
+              syntax);
+          sw.Write("] = ")
+            .Write(setterCast)
+            .WriteLine("value;");
+          sw.ExitBlock();
+        }
+        break;
+      }
+      case RoMethod ifaceMethod: {
+        var targetMethod = (RoMethod) targetMember;
+        var accessName = ifaceMethod.Name.EscapeKeyword();
+        sw.Write(FormatRoType_(
+                     typeSymbol,
+                     ifaceMethod.ReturnTypeInfo,
+                     semanticModel,
+                     syntax))
+          .Write(" ")
+          .Write(interfacePrefix)
+          .Write(".");
+        WriteMethodSignature_(
+            sw,
+            typeSymbol,
+            ifaceMethod,
+            includeDefaultValues: false,
+            semanticModel,
+            syntax);
+
+        var castPrefix = entry.CastReturnToReadOnly
+            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
+                ifaceMethod.ReturnTypeInfo.SymbolForAttributeChecks,
+                ifaceMethod.ReturnTypeInfo.TypeSymbol,
+                semanticModel,
+                syntax)
+            : "";
+
+        sw.Write(" => ")
+          .Write(castPrefix)
+          .Write(accessName)
+          .Write(ifaceMethod.TypeParameters.GetGenericParameters())
+          .Write("(");
+        WriteArgumentList_(
+            sw,
+            typeSymbol,
+            ifaceMethod.Parameters,
+            targetMethod.Parameters,
+            entry.CastParametersToTargetType,
+            semanticModel,
+            syntax);
+        sw.WriteLine(");");
         break;
       }
     }
   }
 
-  private static IEnumerable<INamedTypeSymbol>
-      GetDirectBaseTypeAndInterfaces_(
-          INamedTypeSymbol symbol) {
-    var baseType = symbol.BaseType;
-    if (IsValidParentType_(symbol, baseType)) {
-      yield return baseType!;
+  private static void WriteIndexerSignature_(
+      ISourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      IReadOnlyList<RoParameterInfo> parameters,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    sw.Write("this[");
+    for (var i = 0; i < parameters.Count; ++i) {
+      if (i > 0) {
+        sw.Write(", ");
+      }
+
+      var parameter = parameters[i];
+      sw.Write(FormatRoType_(
+                   typeSymbol,
+                   parameter.Type,
+                   semanticModel,
+                   syntax))
+        .Write(" ")
+        .Write(parameter.Name.EscapeKeyword());
     }
 
-    var parentInterfaces
-        = symbol.Interfaces
-                .Where(i => IsValidParentType_(symbol, i));
-
-    foreach (var iface in parentInterfaces) {
-      yield return iface;
-    }
+    sw.Write("]");
   }
 
-  private static IEnumerable<INamedTypeSymbol> GetAllParentTypes_(
-      INamedTypeSymbol symbol) {
-    var baseType = symbol.BaseType;
-    if (IsValidParentType_(symbol, baseType)) {
-      yield return baseType!;
+  private static void WriteMethodSignature_(
+      ISourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      RoMethod method,
+      bool includeDefaultValues,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    sw.Write(method.Name.EscapeKeyword())
+      .Write(method.TypeParameters.GetGenericParameters())
+      .Write("(");
+
+    for (var i = 0; i < method.Parameters.Count; ++i) {
+      if (i > 0) {
+        sw.Write(", ");
+      }
+
+      var parameter = method.Parameters[i];
+      if (parameter.IsParams) {
+        sw.Write("params ");
+      }
+
+      var refKindString = parameter.RefKind.GetRefKindString();
+      if (refKindString.Length > 0) {
+        sw.Write(refKindString).Write(" ");
+      }
+
+      sw.Write(FormatRoType_(
+                   typeSymbol,
+                   parameter.Type,
+                   semanticModel,
+                   syntax))
+        .Write(" ")
+        .Write(parameter.Name.EscapeKeyword());
+
+      if (includeDefaultValues && parameter.HasExplicitDefaultValue) {
+        var defaultValueType = parameter.Type.TypeSymbol.UnwrapNullable();
+
+        sw.Write(" = ");
+
+        var explicitDefaultValue = parameter.ExplicitDefaultValue;
+        if (defaultValueType.IsEnum() && explicitDefaultValue != null) {
+          sw.Write(
+              $"({typeSymbol.GetQualifiedNameFromCurrentSymbol(defaultValueType)}) {explicitDefaultValue}");
+        } else {
+          switch (explicitDefaultValue) {
+            case null:
+              sw.Write("null");
+              break;
+            case char:
+              sw.Write($"'{explicitDefaultValue}'");
+              break;
+            case string:
+              sw.Write($"\"{explicitDefaultValue}\"");
+              break;
+            case bool boolValue:
+              sw.Write(boolValue ? "true" : "false");
+              break;
+            default:
+              sw.Write(explicitDefaultValue.ToString() ?? "");
+              break;
+          }
+        }
+      }
     }
 
-    var parentInterfaces
-        = symbol.AllInterfaces
-                .Where(i => IsValidParentType_(symbol, i));
-    foreach (var iface in parentInterfaces) {
-      yield return iface;
-    }
+    sw.Write(")");
   }
 
-  private static bool IsValidParentType_(INamedTypeSymbol symbol,
-                                         INamedTypeSymbol? parentSymbol) {
-    if (parentSymbol == null) {
-      return false;
-    }
+  private static void WriteArgumentList_(
+      ISourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      IReadOnlyList<RoParameterInfo> ifaceParams,
+      IReadOnlyList<RoParameterInfo> targetParams,
+      IReadOnlyList<bool> castParams,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    for (var i = 0; i < ifaceParams.Count; ++i) {
+      if (i > 0) {
+        sw.Write(", ");
+      }
 
-    if (parentSymbol.IsType<object>() || parentSymbol.IsType<ValueType>()) {
-      return false;
-    }
+      var param = ifaceParams[i];
+      var needCast = i < castParams.Count && castParams[i];
+      if (needCast) {
+        var targetTypeText = FormatRoType_(
+            typeSymbol,
+            targetParams[i].Type,
+            semanticModel,
+            syntax);
+        sw.Write($"({targetTypeText}) ");
+      } else {
+        var refKindString = param.RefKind.GetRefKindString();
+        if (refKindString.Length > 0) {
+          sw.Write(refKindString).Write(" ");
+        }
+      }
 
-    return !(parentSymbol.IsType(typeof(IEquatable<>)) &&
-             parentSymbol.TypeArguments[0].GetFullyQualifiedNamespace() ==
-             symbol.GetFullyQualifiedNamespace() &&
-             parentSymbol.TypeArguments[0].Name == symbol.Name);
+      sw.Write(param.Name.EscapeKeyword());
+    }
   }
 }
 

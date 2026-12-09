@@ -119,7 +119,7 @@ public partial class Node {
 **Generated code:**
 ```cs
 public partial interface IReadOnlyNode {
-  IReadOnlyNode Child { get; }
+  IReadOnlyNode Parent { get; }
 
   IReadOnlyList<IReadOnlyNode> Children { get; }
 }
@@ -138,7 +138,6 @@ public partial class Foo;
 
 [GenerateReadOnly]
 public partial class Bar {
-  [Const]
   [KeepMutableType]
   public Foo Value { get; set; }
 

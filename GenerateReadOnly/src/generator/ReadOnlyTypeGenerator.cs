@@ -100,9 +100,34 @@ public class ReadOnlyTypeGenerator
                   .OrderBy(x => x.targetName, StringComparer.Ordinal)
                   .ToArray();
 
+              var mutableInterfaceBridges = model.MutableInterfaceBridges
+                  .Select(b => (
+                              kind: b.Kind,
+                              targetName: FormatRoType_(
+                                  typeSymbol,
+                                  b.TargetElementType,
+                                  semanticModel,
+                                  syntax),
+                              isValueType: b.TargetElementType.TypeSymbol.IsValueType,
+                              rootName: FormatRoType_(
+                                  typeSymbol,
+                                  b.RootElementType,
+                                  semanticModel,
+                                  syntax)))
+                  .OrderBy(x => (int) x.kind)
+                  .ThenBy(x => x.targetName, StringComparer.Ordinal)
+                  .ToArray();
+
+              var collectionBridges = model.CollectionBridges
+                  .OrderBy(b => (int) b.Kind)
+                  .ThenBy(b => b.SourceTypeArgs[0].TypeSymbol.Name, StringComparer.Ordinal)
+                  .ToArray();
+
               if (generatedMembers.Length == 0 &&
                   formattedImplementations.Length == 0 &&
-                  enumerableBridges.Length == 0) {
+                  enumerableBridges.Length == 0 &&
+                  mutableInterfaceBridges.Length == 0 &&
+                  collectionBridges.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
               } else {
                 sw.EnterBlock(blockPrefix);
@@ -135,6 +160,19 @@ public class ReadOnlyTypeGenerator
                       bridge,
                       sourceName,
                       targetName,
+                      semanticModel,
+                      syntax);
+                }
+
+                foreach (var (kind, targetName, isValueType, rootName) in mutableInterfaceBridges) {
+                  WriteComparisonBridge_(sw, kind, targetName, isValueType, rootName);
+                }
+
+                foreach (var collectionBridge in collectionBridges) {
+                  WriteCollectionBridge_(
+                      sw,
+                      typeSymbol,
+                      collectionBridge,
                       semanticModel,
                       syntax);
                 }
@@ -184,7 +222,25 @@ public class ReadOnlyTypeGenerator
                   semanticModel,
                   syntax);
 
-              if (roMembers.Length == 0) {
+              var readOnlyInterfaceBridges = model.ReadOnlyInterfaceBridges
+                  .Select(b => (
+                              kind: b.Kind,
+                              targetName: FormatRoType_(
+                                  typeSymbol,
+                                  b.TargetElementType,
+                                  semanticModel,
+                                  syntax),
+                              isValueType: b.TargetElementType.TypeSymbol.IsValueType,
+                              rootName: FormatRoType_(
+                                  typeSymbol,
+                                  b.RootElementType,
+                                  semanticModel,
+                                  syntax)))
+                  .OrderBy(x => (int) x.kind)
+                  .ThenBy(x => x.targetName, StringComparer.Ordinal)
+                  .ToArray();
+
+              if (roMembers.Length == 0 && readOnlyInterfaceBridges.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
               } else {
                 sw.EnterBlock(blockPrefix);
@@ -195,6 +251,10 @@ public class ReadOnlyTypeGenerator
                       roMember,
                       semanticModel,
                       syntax);
+                }
+
+                foreach (var (kind, targetName, isValueType, rootName) in readOnlyInterfaceBridges) {
+                  WriteComparisonBridge_(sw, kind, targetName, isValueType, rootName);
                 }
 
                 sw.ExitBlock();
@@ -622,6 +682,238 @@ public class ReadOnlyTypeGenerator
       .Write(">.GetEnumerator() => ")
       .Write(body)
       .WriteLine(";");
+  }
+
+  private static void WriteComparisonBridge_(
+      SourceWriter sw,
+      RoComparisonInterfaceKind kind,
+      string targetName,
+      bool isValueType,
+      string rootName) {
+    var paramType = isValueType ? targetName : $"{targetName}?";
+    switch (kind) {
+      case RoComparisonInterfaceKind.EQUATABLE:
+        sw.Write("bool System.IEquatable<")
+          .Write(targetName)
+          .Write(">.Equals(")
+          .Write(paramType)
+          .Write(" other) => ((System.IEquatable<")
+          .Write(rootName)
+          .WriteLine(">) this).Equals(other);");
+        break;
+      case RoComparisonInterfaceKind.COMPARABLE:
+        sw.Write("int System.IComparable<")
+          .Write(targetName)
+          .Write(">.CompareTo(")
+          .Write(paramType)
+          .Write(" other) => ((System.IComparable<")
+          .Write(rootName)
+          .WriteLine(">) this).CompareTo(other);");
+        break;
+      case RoComparisonInterfaceKind.COMPARER:
+        sw.Write("int System.Collections.Generic.IComparer<")
+          .Write(targetName)
+          .Write(">.Compare(")
+          .Write(paramType)
+          .Write(" x, ")
+          .Write(paramType)
+          .Write(" y) => ((System.Collections.Generic.IComparer<")
+          .Write(rootName)
+          .WriteLine(">) this).Compare(x, y);");
+        break;
+      case RoComparisonInterfaceKind.EQUALITY_COMPARER:
+        sw.Write("bool System.Collections.Generic.IEqualityComparer<")
+          .Write(targetName)
+          .Write(">.Equals(")
+          .Write(paramType)
+          .Write(" x, ")
+          .Write(paramType)
+          .Write(" y) => ((System.Collections.Generic.IEqualityComparer<")
+          .Write(rootName)
+          .WriteLine(">) this).Equals(x, y);");
+        sw.Write("int System.Collections.Generic.IEqualityComparer<")
+          .Write(targetName)
+          .Write(">.GetHashCode(")
+          .Write(targetName)
+          .Write(" obj) => ((System.Collections.Generic.IEqualityComparer<")
+          .Write(rootName)
+          .WriteLine(">) this).GetHashCode(obj);");
+        break;
+    }
+  }
+
+  private static void WriteCollectionBridge_(
+      SourceWriter sw,
+      INamedTypeSymbol typeSymbol,
+      RoCollectionBridge bridge,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    switch (bridge.Kind) {
+      case RoCollectionBridgeKind.ASYNC_ENUMERABLE: {
+        var srcType = bridge.SourceTypeArgs[0];
+        var tgtType = bridge.TargetTypeArgs[0];
+        var srcName = FormatRoType_(typeSymbol, srcType, semanticModel, syntax);
+        var tgtName = FormatRoType_(typeSymbol, tgtType, semanticModel, syntax);
+        string body;
+        if (srcType.TypeSymbol.IsReferenceType &&
+            ReadOnlyConversionBuilder.BuildConversion(
+                typeSymbol,
+                tgtType.SymbolForAttributeChecks,
+                srcType.TypeSymbol,
+                "__ro_x0",
+                semanticModel,
+                syntax) is { HasError: false, Expression: "__ro_x0" }) {
+          body = $"((System.Collections.Generic.IAsyncEnumerable<{srcName}>) this).GetAsyncEnumerator(cancellationToken)";
+        } else {
+          var itemConversion = ConvertExpression_(
+              typeSymbol,
+              new RoTypeSymbol(
+                  srcType.TypeSymbol,
+                  makeConst: true,
+                  tgtType.SymbolForAttributeChecks),
+              "__ro_x0",
+              semanticModel,
+              syntax);
+          body =
+              $"global::readOnly.runtime.ReadOnlyAdapters.WrapAsyncEnumerable<{srcName}, {tgtName}>((System.Collections.Generic.IAsyncEnumerable<{srcName}>) this, __ro_x0 => {itemConversion}).GetAsyncEnumerator(cancellationToken)";
+        }
+
+        sw.Write("System.Collections.Generic.IAsyncEnumerator<")
+          .Write(tgtName)
+          .Write("> System.Collections.Generic.IAsyncEnumerable<")
+          .Write(tgtName)
+          .Write(">.GetAsyncEnumerator(System.Threading.CancellationToken cancellationToken) => ")
+          .Write(body)
+          .WriteLine(";");
+        break;
+      }
+      case RoCollectionBridgeKind.READ_ONLY_COLLECTION: {
+        var srcType = bridge.SourceTypeArgs[0];
+        var tgtType = bridge.TargetTypeArgs[0];
+        var srcName = FormatRoType_(typeSymbol, srcType, semanticModel, syntax);
+        var tgtName = FormatRoType_(typeSymbol, tgtType, semanticModel, syntax);
+        sw.Write("int System.Collections.Generic.IReadOnlyCollection<")
+          .Write(tgtName)
+          .Write(">.Count => ((System.Collections.Generic.IReadOnlyCollection<")
+          .Write(srcName)
+          .WriteLine(">) this).Count;");
+        break;
+      }
+      case RoCollectionBridgeKind.READ_ONLY_SET: {
+        var srcType = bridge.SourceTypeArgs[0];
+        var tgtType = bridge.TargetTypeArgs[0];
+        var srcName = FormatRoType_(typeSymbol, srcType, semanticModel, syntax);
+        var tgtName = FormatRoType_(typeSymbol, tgtType, semanticModel, syntax);
+        var itemConversion = ConvertExpression_(
+            typeSymbol,
+            new RoTypeSymbol(
+                srcType.TypeSymbol,
+                makeConst: true,
+                tgtType.SymbolForAttributeChecks),
+            "__ro_x0",
+            semanticModel,
+            syntax);
+        var wrapped =
+            $"global::readOnly.runtime.ReadOnlyAdapters.WrapReadOnlySet<{srcName}, {tgtName}>((System.Collections.Generic.IReadOnlySet<{srcName}>) this, __ro_x0 => {itemConversion})";
+
+        sw.Write("bool System.Collections.Generic.IReadOnlySet<")
+          .Write(tgtName)
+          .Write(">.Contains(")
+          .Write(tgtName)
+          .Write(" item) => item is ")
+          .Write(srcName)
+          .Write(" __ro_s && ((System.Collections.Generic.IReadOnlySet<")
+          .Write(srcName)
+          .WriteLine(">) this).Contains(__ro_s);");
+
+        foreach (var setMethod in new[] {
+                     "IsProperSubsetOf",
+                     "IsProperSupersetOf",
+                     "IsSubsetOf",
+                     "IsSupersetOf",
+                     "Overlaps",
+                     "SetEquals",
+                 }) {
+          sw.Write("bool System.Collections.Generic.IReadOnlySet<")
+            .Write(tgtName)
+            .Write(">.")
+            .Write(setMethod)
+            .Write("(System.Collections.Generic.IEnumerable<")
+            .Write(tgtName)
+            .Write("> other) => ")
+            .Write(wrapped)
+            .Write(".")
+            .Write(setMethod)
+            .WriteLine("(other);");
+        }
+        break;
+      }
+      case RoCollectionBridgeKind.READ_ONLY_DICTIONARY: {
+        var srcKeyType = bridge.SourceTypeArgs[0];
+        var srcValType = bridge.SourceTypeArgs[1];
+        var tgtKeyType = bridge.TargetTypeArgs[0];
+        var tgtValType = bridge.TargetTypeArgs[1];
+        var srcKeyName = FormatRoType_(typeSymbol, srcKeyType, semanticModel, syntax);
+        var srcValName = FormatRoType_(typeSymbol, srcValType, semanticModel, syntax);
+        var tgtKeyName = FormatRoType_(typeSymbol, tgtKeyType, semanticModel, syntax);
+        var tgtValName = FormatRoType_(typeSymbol, tgtValType, semanticModel, syntax);
+        var keyChanged = !string.Equals(srcKeyName, tgtKeyName, StringComparison.Ordinal);
+        var valExpr = ConvertExpression_(
+            typeSymbol,
+            new RoTypeSymbol(
+                srcValType.TypeSymbol,
+                tgtValType.MakeConst,
+                tgtValType.SymbolForAttributeChecks),
+            "__ro_raw",
+            semanticModel,
+            syntax);
+        var maybeNullAttr =
+            semanticModel.Compilation.GetTypeByMetadataName(
+                "System.Diagnostics.CodeAnalysis.MaybeNullWhenAttribute") != null
+                ? "[System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] "
+                : "";
+
+        if (!keyChanged) {
+          sw.Write("bool System.Collections.Generic.IReadOnlyDictionary<")
+            .Write(tgtKeyName).Write(", ").Write(tgtValName)
+            .Write(">.ContainsKey(").Write(tgtKeyName)
+            .Write(" key) => ((System.Collections.Generic.IReadOnlyDictionary<")
+            .Write(srcKeyName).Write(", ").Write(srcValName)
+            .WriteLine(">) this).ContainsKey(key);");
+
+          sw.EnterBlock(
+              $"bool System.Collections.Generic.IReadOnlyDictionary<{tgtKeyName}, {tgtValName}>.TryGetValue({tgtKeyName} key, {maybeNullAttr}out {tgtValName} value)");
+          sw.WriteLine(
+              $"if (((System.Collections.Generic.IReadOnlyDictionary<{srcKeyName}, {srcValName}>) this).TryGetValue(key, out var __ro_raw)) {{");
+          sw.WriteLine($"  value = {valExpr};");
+          sw.WriteLine("  return true;");
+          sw.WriteLine("}");
+          sw.WriteLine("value = default!;");
+          sw.WriteLine("return false;");
+          sw.ExitBlock();
+        } else {
+          sw.Write("bool System.Collections.Generic.IReadOnlyDictionary<")
+            .Write(tgtKeyName).Write(", ").Write(tgtValName)
+            .Write(">.ContainsKey(").Write(tgtKeyName)
+            .Write(" key) => key is ").Write(srcKeyName)
+            .Write(" __ro_k && ((System.Collections.Generic.IReadOnlyDictionary<")
+            .Write(srcKeyName).Write(", ").Write(srcValName)
+            .WriteLine(">) this).ContainsKey(__ro_k);");
+
+          sw.EnterBlock(
+              $"bool System.Collections.Generic.IReadOnlyDictionary<{tgtKeyName}, {tgtValName}>.TryGetValue({tgtKeyName} key, {maybeNullAttr}out {tgtValName} value)");
+          sw.WriteLine(
+              $"if (key is {srcKeyName} __ro_k && ((System.Collections.Generic.IReadOnlyDictionary<{srcKeyName}, {srcValName}>) this).TryGetValue(__ro_k, out var __ro_raw)) {{");
+          sw.WriteLine($"  value = {valExpr};");
+          sw.WriteLine("  return true;");
+          sw.WriteLine("}");
+          sw.WriteLine("value = default!;");
+          sw.WriteLine("return false;");
+          sw.ExitBlock();
+        }
+        break;
+      }
+    }
   }
 
   private static string ConvertExpression_(

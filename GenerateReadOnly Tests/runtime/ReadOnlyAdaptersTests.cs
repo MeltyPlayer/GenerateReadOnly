@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 using NUnit.Framework;
 
@@ -156,6 +157,23 @@ internal class ReadOnlyAdaptersTests {
     CollectionAssert.AreEqual(new[] { "r9" }, roKeyed.Values.ToArray());
     Assert.AreEqual("r9", roKeyed.Single().Value);
     Assert.IsTrue(((IEnumerable) roKeyed).GetEnumerator().MoveNext());
+  }
+
+  [Test]
+  public async Task TestWrapAsyncEnumerableAdapter() {
+    static async IAsyncEnumerable<int> SourceAsync() {
+      await Task.Yield();
+      yield return 1;
+      yield return 2;
+      yield return 3;
+    }
+
+    var results = new List<string>();
+    await foreach (var s in ReadOnlyAdapters.WrapAsyncEnumerable(SourceAsync(), x => $"v{x}")) {
+      results.Add(s);
+    }
+
+    CollectionAssert.AreEqual(new[] { "v1", "v2", "v3" }, results);
   }
 }
 

@@ -21,6 +21,29 @@ public static class ReadOnlyAdapters {
     }
   }
 
+#if NET5_0_OR_GREATER
+  public static IAsyncEnumerable<TTarget> WrapAsyncEnumerable<TSource, TTarget>(
+      IAsyncEnumerable<TSource> source,
+      Func<TSource, TTarget> convert) {
+    return WrapCore_(source, convert);
+
+    static async IAsyncEnumerable<TTarget> WrapCore_(
+        IAsyncEnumerable<TSource> src,
+        Func<TSource, TTarget> conv,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        System.Threading.CancellationToken cancellationToken = default) {
+      var enumerator = src.GetAsyncEnumerator(cancellationToken);
+      try {
+        while (await enumerator.MoveNextAsync()) {
+          yield return conv(enumerator.Current);
+        }
+      } finally {
+        await enumerator.DisposeAsync();
+      }
+    }
+  }
+#endif
+
   public static IReadOnlyCollection<TTarget> WrapCollection<TSource, TTarget>(
       ICollection<TSource> source,
       Func<TSource, TTarget> convert)

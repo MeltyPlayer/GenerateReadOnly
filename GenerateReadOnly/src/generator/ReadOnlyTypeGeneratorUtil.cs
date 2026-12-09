@@ -201,11 +201,25 @@ internal static class ReadOnlyTypeGeneratorUtil {
   }
 
   internal static bool SupportsReadOnlySetAdapter(Compilation? compilation)
+    => SupportsRuntimeAdapter_(
+        compilation,
+        "System.Collections.Generic.IReadOnlySet`1",
+        "WrapSet");
+
+  internal static bool SupportsAsyncEnumerableAdapter(Compilation? compilation)
+    => SupportsRuntimeAdapter_(
+        compilation,
+        "System.Collections.Generic.IAsyncEnumerable`1",
+        "WrapAsyncEnumerable");
+
+  private static bool SupportsRuntimeAdapter_(
+      Compilation? compilation,
+      string targetMetadataName,
+      string adapterMethodName)
     => compilation == null ||
-       (compilation.GetTypeByMetadataName(
-            "System.Collections.Generic.IReadOnlySet`1") != null &&
+       (compilation.GetTypeByMetadataName(targetMetadataName) != null &&
         compilation.GetTypeByMetadataName("readOnly.runtime.ReadOnlyAdapters")
-                   ?.GetMembers("WrapSet")
+                   ?.GetMembers(adapterMethodName)
                    .Any() == true);
 
   public static string GetConstInterfaceName(

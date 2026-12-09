@@ -232,6 +232,58 @@ internal static class ReadOnlyConversionBuilder {
           false);
     }
 
+    // 3b. KeyValuePair<TKey, TValue>
+    if (typeSymbol.IsType(typeof(KeyValuePair<,>))) {
+      var kvp = (INamedTypeSymbol) typeSymbol;
+      var keyType = kvp.TypeArguments[0];
+      var valType = kvp.TypeArguments[1];
+      if (!TypeChangesUnderReadOnly_(keyType, null, semanticModel.Compilation) &&
+          !TypeChangesUnderReadOnly_(valType, null, semanticModel.Compilation)) {
+        return new RoConversionResult(expression, false);
+      }
+
+      var kvVar = $"__ro_kv{depth++}";
+      var keyConv = BuildCore_(
+          sourceContainerSymbol,
+          null,
+          keyType,
+          $"{kvVar}.Key",
+          isTopLevel: false,
+          semanticModel,
+          syntax,
+          ref depth);
+      var valConv = BuildCore_(
+          sourceContainerSymbol,
+          null,
+          valType,
+          $"{kvVar}.Value",
+          isTopLevel: false,
+          semanticModel,
+          syntax,
+          ref depth);
+      if (keyConv.HasError || valConv.HasError) {
+        return CreateError_(
+            sourceContainerSymbol,
+            symbolForAttributeChecks,
+            typeSymbol,
+            expression,
+            semanticModel,
+            syntax);
+      }
+
+      var targetKvpType = sourceContainerSymbol
+          .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+              typeSymbol,
+              semanticModel,
+              syntax,
+              symbolForAttributeChecks);
+      var keyExpr = FormatKvpPart_(sourceContainerSymbol, keyType, $"{kvVar}.Key", keyConv.Expression, semanticModel, syntax);
+      var valExpr = FormatKvpPart_(sourceContainerSymbol, valType, $"{kvVar}.Value", valConv.Expression, semanticModel, syntax);
+      return new RoConversionResult(
+          $"{expression} is var {kvVar} ? new {targetKvpType}({keyExpr}, {valExpr}) : default",
+          false);
+    }
+
     // 4. Arrays
     if (typeSymbol is IArrayTypeSymbol arraySymbol) {
       var elemType = arraySymbol.ElementType;
@@ -425,6 +477,46 @@ internal static class ReadOnlyConversionBuilder {
             setElem,
             expression,
             "WrapReadOnlySet",
+            semanticModel,
+            syntax,
+            ref depth);
+      }
+
+      if (genericType.GetCorrectGenericTypeName_() == "System.Collections.Generic.IAsyncEnumerable") {
+        var elemType = genericType.TypeArguments[0];
+        if (!TypeChangesUnderReadOnly_(elemType, null, semanticModel.Compilation)) {
+          return new RoConversionResult(expression, false);
+        }
+
+        if (elemType.IsReferenceType &&
+            CanCovariantlyCastOrImplicit_(elemType, semanticModel.Compilation)) {
+          var roType = sourceContainerSymbol
+              .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+                  typeSymbol,
+                  semanticModel,
+                  syntax,
+                  symbolForAttributeChecks);
+          return new RoConversionResult(
+              $"({roType})(object) {expression}",
+              false);
+        }
+
+        if (!ReadOnlyTypeGeneratorUtil.SupportsAsyncEnumerableAdapter(
+                semanticModel.Compilation)) {
+          return CreateError_(
+              sourceContainerSymbol,
+              symbolForAttributeChecks,
+              typeSymbol,
+              expression,
+              semanticModel,
+              syntax);
+        }
+
+        return BuildSequenceAdapterConversion_(
+            sourceContainerSymbol,
+            elemType,
+            expression,
+            "WrapAsyncEnumerable",
             semanticModel,
             syntax,
             ref depth);
@@ -695,6 +787,26 @@ internal static class ReadOnlyConversionBuilder {
         false);
   }
 
+  private static string FormatKvpPart_(
+      ITypeSymbol sourceContainerSymbol,
+      ITypeSymbol partType,
+      string rawAccess,
+      string convertedExpr,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    if (TypeChangesUnderReadOnly_(partType, null, semanticModel.Compilation) &&
+        convertedExpr == rawAccess) {
+      var targetType = sourceContainerSymbol
+          .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+              partType,
+              semanticModel,
+              syntax);
+      return $"({targetType}) {rawAccess}";
+    }
+
+    return convertedExpr;
+  }
+
   private static RoConversionResult CreateError_(
       ITypeSymbol sourceContainerSymbol,
       ISymbol? symbolForAttributeChecks,
@@ -849,7 +961,8 @@ internal static class ReadOnlyConversionBuilder {
           generic.IsType(typeof(ICollection<>)) ||
           generic.IsType(typeof(IReadOnlyList<>)) ||
           generic.IsType(typeof(IReadOnlyCollection<>)) ||
-          generic.IsType(typeof(IEnumerable<>))) {
+          generic.IsType(typeof(IEnumerable<>)) ||
+          generic.GetCorrectGenericTypeName_() == "System.Collections.Generic.IAsyncEnumerable") {
         var arg = generic.TypeArguments[0];
         return !TypeChangesUnderReadOnly_(arg, null, compilation) ||
                (arg.IsReferenceType &&

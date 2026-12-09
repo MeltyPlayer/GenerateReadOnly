@@ -285,8 +285,12 @@ internal class GenericDisambiguationAndFormattingTests {
             outFile = null!;
             return false;
           }
-          public bool Equals(ITreeIoObject? other) => false;
           public bool Equals(IReadOnlyTreeIoObject? other) => false;
+          public bool AllEqualsWork(SysDir other) =>
+              ((ISystemIoObject) this).Equals((ISystemIoObject) other) &&
+              ((IReadOnlySystemIoObject) this).Equals((IReadOnlySystemIoObject) other) &&
+              ((ITreeIoObject) this).Equals((ITreeIoObject) other) &&
+              ((IReadOnlyTreeIoObject) this).Equals((IReadOnlyTreeIoObject) other);
         }
         """);
   }
@@ -326,6 +330,200 @@ internal class GenericDisambiguationAndFormattingTests {
             foreach (var kv in this.impl_) {
               yield return (kv.Key, kv.Value);
             }
+          }
+        }
+        """);
+  }
+
+  [Test]
+  public void TestIntrinsicNonGenericAndComparisonReadOnlyInterfacesCompile() {
+    ReadOnlyGeneratorTestUtil.AssertCompilesWithGenerated(
+        """
+        using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        using System.Diagnostics.CodeAnalysis;
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IItem
+            : IComparable,
+              IComparable<IItem>,
+              IEquatable<IItem>,
+              IFormattable,
+              ISpanFormattable,
+              IUtf8SpanFormattable,
+              IServiceProvider,
+              IEnumerable {
+          int Id { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface IItemComparer
+            : IComparer,
+              IComparer<IItem>,
+              IEqualityComparer,
+              IEqualityComparer<IItem>;
+
+        public sealed class ItemImpl : IItem {
+          public int Id { get; set; }
+          public int CompareTo(object? obj) => 0;
+          public int CompareTo(IReadOnlyItem? other) => this.Id.CompareTo(other?.Id ?? 0);
+          public bool Equals(IReadOnlyItem? other) => other is not null && this.Id == other.Id;
+          public string ToString(string? format, IFormatProvider? formatProvider) => this.Id.ToString(format, formatProvider);
+          public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+            => this.Id.TryFormat(destination, out charsWritten, format, provider);
+          public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+            => this.Id.TryFormat(utf8Destination, out bytesWritten, format, provider);
+          public object? GetService(Type serviceType) => null;
+          public IEnumerator GetEnumerator() => Array.Empty<object>().GetEnumerator();
+        }
+
+        public sealed class ItemComparerImpl : IItemComparer {
+          public int Compare(object? x, object? y) => 0;
+          public int Compare(IReadOnlyItem? x, IReadOnlyItem? y) => (x?.Id ?? 0).CompareTo(y?.Id ?? 0);
+          public new bool Equals(object? x, object? y) => false;
+          public int GetHashCode(object obj) => obj.GetHashCode();
+          public bool Equals(IReadOnlyItem? x, IReadOnlyItem? y) => x?.Id == y?.Id;
+          public int GetHashCode([DisallowNull] IReadOnlyItem obj) => obj.Id.GetHashCode();
+        }
+
+        public static class IntrinsicConsumer {
+          public static bool Verify(ItemImpl a, ItemImpl b, ItemComparerImpl cmp) {
+            IReadOnlyItem ra = a;
+            IItem ma = a;
+            IReadOnlyItemComparer rcmp = cmp;
+            IItemComparer mcmp = cmp;
+            _ = ra.GetService(typeof(int));
+            _ = ra.GetEnumerator();
+            _ = ra.ToString(null, null);
+            Span<char> cbuf = stackalloc char[16];
+            Span<byte> bbuf = stackalloc byte[16];
+            _ = ra.TryFormat(cbuf, out _, default, null);
+            _ = ra.TryFormat(bbuf, out _, default, null);
+            return ((IComparable) ra).CompareTo(b) == 0 &&
+                   ra.CompareTo(b) == 0 &&
+                   ma.CompareTo(ma) == 0 &&
+                   ra.Equals(b) &&
+                   ma.Equals(ma) &&
+                   rcmp.Compare(ra, b) == 0 &&
+                   mcmp.Compare(ma, b) == 0 &&
+                   rcmp.Equals(ra, b) &&
+                   mcmp.Equals(ma, b) &&
+                   rcmp.GetHashCode(ra) == mcmp.GetHashCode(ma);
+          }
+        }
+        """);
+  }
+
+  [Test]
+  public void TestIntrinsicReadOnlyCollectionAndAsyncEnumerableInterfacesCompile() {
+    ReadOnlyGeneratorTestUtil.AssertCompilesWithGenerated(
+        """
+        using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        using System.Threading;
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IVal {
+          int X { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface IKey {
+          string Name { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface IRoListHost : IReadOnlyList<IVal> {
+          void Clear();
+        }
+
+        [GenerateReadOnly]
+        public partial interface IRoSetHost : IReadOnlySet<IVal> {
+          void Clear();
+        }
+
+        [GenerateReadOnly]
+        public partial interface IRoDictHost : IReadOnlyDictionary<IKey, IVal> {
+          void Clear();
+        }
+
+        [GenerateReadOnly]
+        public partial interface IAsyncHost : IAsyncEnumerable<IVal>, IReadOnlyList<int> {
+          void Reset();
+        }
+
+        public sealed class ListImpl : IRoListHost {
+          private readonly List<IVal> list_ = [];
+          public int Count => this.list_.Count;
+          public IVal this[int index] => this.list_[index];
+          public void Clear() {}
+          public IEnumerator<IVal> GetEnumerator() => this.list_.GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        public sealed class SetImpl : IRoSetHost {
+          private readonly HashSet<IVal> set_ = [];
+          public int Count => this.set_.Count;
+          public void Clear() {}
+          public bool Contains(IVal item) => this.set_.Contains(item);
+          public bool IsProperSubsetOf(IEnumerable<IVal> other) => this.set_.IsProperSubsetOf(other);
+          public bool IsProperSupersetOf(IEnumerable<IVal> other) => this.set_.IsProperSupersetOf(other);
+          public bool IsSubsetOf(IEnumerable<IVal> other) => this.set_.IsSubsetOf(other);
+          public bool IsSupersetOf(IEnumerable<IVal> other) => this.set_.IsSupersetOf(other);
+          public bool Overlaps(IEnumerable<IVal> other) => this.set_.Overlaps(other);
+          public bool SetEquals(IEnumerable<IVal> other) => this.set_.SetEquals(other);
+          public IEnumerator<IVal> GetEnumerator() => this.set_.GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        public sealed class DictImpl : IRoDictHost {
+          private readonly Dictionary<IKey, IVal> dict_ = [];
+          public int Count => this.dict_.Count;
+          public IEnumerable<IKey> Keys => this.dict_.Keys;
+          public IEnumerable<IVal> Values => this.dict_.Values;
+          public IVal this[IKey key] => this.dict_[key];
+          public void Clear() {}
+          public bool ContainsKey(IKey key) => this.dict_.ContainsKey(key);
+          public bool TryGetValue(IKey key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out IVal value)
+            => this.dict_.TryGetValue(key, out value);
+          public IEnumerator<KeyValuePair<IKey, IVal>> GetEnumerator() => this.dict_.GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        public sealed class AsyncImpl : IAsyncHost {
+          public int Count => 0;
+          public int this[int index] => 0;
+          public void Reset() {}
+          public IEnumerator<int> GetEnumerator() => ((IEnumerable<int>) Array.Empty<int>()).GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+          public IAsyncEnumerator<IVal> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+            => throw new NotImplementedException();
+        }
+
+        public static class CollectionConsumer {
+          public static void Verify(ListImpl list, SetImpl set, DictImpl dict, AsyncImpl asyncHost, IReadOnlyKey k, IReadOnlyVal v) {
+            IReadOnlyRoListHost roList = list;
+            _ = roList.Count;
+            _ = roList[0];
+            IReadOnlyRoSetHost roSet = set;
+            _ = roSet.Count;
+            _ = roSet.Contains(v);
+            IReadOnlyRoDictHost roDict = dict;
+            _ = roDict.Count;
+            _ = roDict.ContainsKey(k);
+            _ = roDict.TryGetValue(k, out _);
+            IReadOnlyAsyncHost roAsync = asyncHost;
+            _ = roAsync.Count;
+            _ = roAsync[0];
+            _ = roAsync.GetAsyncEnumerator();
           }
         }
         """);

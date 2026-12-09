@@ -35,17 +35,58 @@ internal sealed class RoEnumerableBridge(
   public bool IsCovariantlyConvertible { get; } = isCovariantlyConvertible;
 }
 
+internal enum RoComparisonInterfaceKind {
+  EQUATABLE,
+  COMPARABLE,
+  COMPARER,
+  EQUALITY_COMPARER,
+}
+
+internal sealed class RoInterfaceBridge(
+    RoComparisonInterfaceKind kind,
+    RoTypeSymbol targetElementType,
+    RoTypeSymbol rootElementType) {
+  public RoComparisonInterfaceKind Kind { get; } = kind;
+  public RoTypeSymbol TargetElementType { get; } = targetElementType;
+  public RoTypeSymbol RootElementType { get; } = rootElementType;
+}
+
+internal enum RoCollectionBridgeKind {
+  ASYNC_ENUMERABLE,
+  READ_ONLY_COLLECTION,
+  READ_ONLY_SET,
+  READ_ONLY_DICTIONARY,
+}
+
+internal sealed class RoCollectionBridge(
+    RoCollectionBridgeKind kind,
+    ImmutableArray<RoTypeSymbol> sourceTypeArgs,
+    ImmutableArray<RoTypeSymbol> targetTypeArgs) {
+  public RoCollectionBridgeKind Kind { get; } = kind;
+  public ImmutableArray<RoTypeSymbol> SourceTypeArgs { get; } = sourceTypeArgs;
+  public ImmutableArray<RoTypeSymbol> TargetTypeArgs { get; } = targetTypeArgs;
+}
+
 internal sealed class RoGeneratedTypeModel(
     RoContainer mutableContainer,
     RoContainer readOnlyContainer,
     IReadOnlyList<RoImplementationEntry> explicitImplementations,
-    IReadOnlyList<RoEnumerableBridge>? enumerableBridges = null) {
+    IReadOnlyList<RoEnumerableBridge>? enumerableBridges = null,
+    IReadOnlyList<RoInterfaceBridge>? mutableInterfaceBridges = null,
+    IReadOnlyList<RoInterfaceBridge>? readOnlyInterfaceBridges = null,
+    IReadOnlyList<RoCollectionBridge>? collectionBridges = null) {
   public RoContainer MutableContainer { get; } = mutableContainer;
   public RoContainer ReadOnlyContainer { get; } = readOnlyContainer;
   public IReadOnlyList<RoImplementationEntry> ExplicitImplementations { get; }
     = explicitImplementations;
   public IReadOnlyList<RoEnumerableBridge> EnumerableBridges { get; }
     = enumerableBridges ?? [];
+  public IReadOnlyList<RoInterfaceBridge> MutableInterfaceBridges { get; }
+    = mutableInterfaceBridges ?? [];
+  public IReadOnlyList<RoInterfaceBridge> ReadOnlyInterfaceBridges { get; }
+    = readOnlyInterfaceBridges ?? [];
+  public IReadOnlyList<RoCollectionBridge> CollectionBridges { get; }
+    = collectionBridges ?? [];
 }
 
 internal sealed class RoContainerBuilder(Compilation? compilation = null) {
@@ -342,6 +383,21 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
         ? this.CollectEnumerableBridges_(typeSymbol, readOnlyParentContainers)
         : [];
 
+    var (mutableInterfaceBridges, readOnlyInterfaceBridges) =
+        !isConstructedGeneric &&
+        typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()
+            ? this.CollectComparisonBridges_(
+                typeSymbol,
+                directParents,
+                mutableParentContainers,
+                readOnlyParentContainers)
+            : ((IReadOnlyList<RoInterfaceBridge>) [], (IReadOnlyList<RoInterfaceBridge>) []);
+
+    var collectionBridges = !isConstructedGeneric &&
+                            typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()
+        ? this.CollectCollectionBridges_(typeSymbol)
+        : [];
+
     var mutableContainer = new RoContainer(
         typeSymbol,
         typeSymbol.GetFullyQualifiedNamespace() ?? "",
@@ -356,7 +412,10 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
         mutableContainer,
         readOnlyContainer,
         explicitImplementations,
-        enumerableBridges);
+        enumerableBridges,
+        mutableInterfaceBridges,
+        readOnlyInterfaceBridges,
+        collectionBridges);
   }
 
   private static RoGeneratedTypeModel BuildNonGeneratedParentModel_(
@@ -1404,9 +1463,11 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
     }
 
     return !(parentSymbol.IsType(typeof(IEquatable<>)) &&
-             parentSymbol.TypeArguments[0].GetFullyQualifiedNamespace() ==
-             symbol.GetFullyQualifiedNamespace() &&
-             parentSymbol.TypeArguments[0].Name == symbol.Name);
+             !symbol.IsInterface() &&
+             SymbolEqualityComparer.Default.Equals(
+                 parentSymbol.TypeArguments[0]
+                             .WithNullableAnnotation(NullableAnnotation.None),
+                 symbol));
   }
 
   public static bool IsTypeAlreadyConst(INamedTypeSymbol typeSymbol) {
@@ -1414,7 +1475,7 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
       return false;
     }
 
-    if (typeSymbol.IsType(typeof(IEnumerable<>))) {
+    if (IsIntrinsicReadOnlyInterface_(typeSymbol)) {
       return true;
     }
 
@@ -1600,11 +1661,21 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
 
     var subParents = new List<IRoContainer>();
     foreach (var origParent in origModel.ReadOnlyContainer.ParentTypes) {
-      var subParentSym = (INamedTypeSymbol) SubstituteType_(origParent.Symbol, map);
+      var subParentSym = (INamedTypeSymbol) this.SubstituteType_(origParent.Symbol, map);
       if (subParentSym.HasAttribute<GenerateReadOnlyAttribute>()) {
         subParents.Add(this.BuildLiteralReadOnlyInterfaceContainer_(subParentSym));
       } else {
-        subParents.Add(BuildNonGeneratedParentModel_(subParentSym).ReadOnlyContainer);
+        var nonGenRo = BuildNonGeneratedParentModel_(subParentSym).ReadOnlyContainer;
+        subParents.Add(new RoContainer(
+            nonGenRo.Symbol,
+            nonGenRo.Namespace,
+            nonGenRo.Name,
+            nonGenRo.IsReadOnlyInterface,
+            nonGenRo.ParentTypes,
+            nonGenRo.ExplicitMembers,
+            nonGenRo.GeneratedMembers,
+            nonGenRo.InheritedMembers,
+            keepDeclaringTypeArgsMutable: true));
       }
     }
 
@@ -1837,6 +1908,332 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
 
     return bridges;
   }
+
+  private static bool IsIntrinsicReadOnlyInterface_(INamedTypeSymbol typeSymbol)
+    => typeSymbol.IsType<IComparable>() ||
+       typeSymbol.IsType(typeof(IComparable<>)) ||
+       typeSymbol.IsType(typeof(IEquatable<>)) ||
+       typeSymbol.IsType<IFormattable>() ||
+       typeSymbol.IsType<IServiceProvider>() ||
+       typeSymbol.IsType<System.Collections.IEnumerable>() ||
+       typeSymbol.IsType<System.Collections.IComparer>() ||
+       typeSymbol.IsType<System.Collections.IEqualityComparer>() ||
+       typeSymbol.IsType(typeof(IEnumerable<>)) ||
+       typeSymbol.IsType(typeof(IComparer<>)) ||
+       typeSymbol.IsType(typeof(IEqualityComparer<>)) ||
+       typeSymbol.IsType(typeof(IReadOnlyCollection<>)) ||
+       typeSymbol.IsType(typeof(IReadOnlyList<>)) ||
+       typeSymbol.IsType(typeof(IReadOnlyDictionary<,>)) ||
+       IsMetadataType_(typeSymbol, "System", "ISpanFormattable", 0) ||
+       IsMetadataType_(typeSymbol, "System", "IUtf8SpanFormattable", 0) ||
+       IsMetadataType_(typeSymbol, "System.Collections.Generic", "IReadOnlySet", 1) ||
+       IsMetadataType_(typeSymbol, "System.Collections.Generic", "IAsyncEnumerable", 1);
+
+  private static bool IsMetadataType_(
+      INamedTypeSymbol symbol,
+      string ns,
+      string name,
+      int arity)
+    => symbol.Arity == arity &&
+       symbol.Name == name &&
+       symbol.GetFullyQualifiedNamespace() == ns;
+
+  private static bool TryGetComparisonKind_(
+      INamedTypeSymbol symbol,
+      out RoComparisonInterfaceKind kind) {
+    if (symbol.IsType(typeof(IEquatable<>))) {
+      kind = RoComparisonInterfaceKind.EQUATABLE;
+      return true;
+    }
+
+    if (symbol.IsType(typeof(IComparable<>))) {
+      kind = RoComparisonInterfaceKind.COMPARABLE;
+      return true;
+    }
+
+    if (symbol.IsType(typeof(IComparer<>))) {
+      kind = RoComparisonInterfaceKind.COMPARER;
+      return true;
+    }
+
+    if (symbol.IsType(typeof(IEqualityComparer<>))) {
+      kind = RoComparisonInterfaceKind.EQUALITY_COMPARER;
+      return true;
+    }
+
+    kind = default;
+    return false;
+  }
+
+  private (IReadOnlyList<RoInterfaceBridge> Mutable, IReadOnlyList<RoInterfaceBridge> ReadOnly)
+      CollectComparisonBridges_(
+          INamedTypeSymbol typeSymbol,
+          INamedTypeSymbol[] directParents,
+          IReadOnlyList<IRoContainer> mutableParentContainers,
+          IReadOnlyList<IRoContainer> readOnlyParentContainers) {
+    var roTargetsByKind = this.CollectComparisonElements_(
+        readOnlyParentContainers,
+        typeSymbol);
+    var allMutableParentsOnly = mutableParentContainers
+        .Where(c => !c.IsReadOnlyInterface || c.KeepDeclaringTypeArgsMutable)
+        .ToArray();
+    var mutableTargetsByKind = this.CollectComparisonElements_(
+        allMutableParentsOnly,
+        typeSymbol);
+
+    var roBridges = new List<RoInterfaceBridge>();
+    var mutableBridges = new List<RoInterfaceBridge>();
+
+    foreach (var kind in Enum.GetValues(typeof(RoComparisonInterfaceKind))
+                             .Cast<RoComparisonInterfaceKind>()) {
+      roTargetsByKind.TryGetValue(kind, out var roTargets);
+      roTargets ??= [];
+      mutableTargetsByKind.TryGetValue(kind, out var mutableTargets);
+      mutableTargets ??= [];
+
+      var allTargets = new List<RoTypeSymbol>(roTargets);
+      foreach (var mt in mutableTargets) {
+        if (!allTargets.Any(t => RoTypeKeyEquals_(t, mt))) {
+          allTargets.Add(mt);
+        }
+      }
+
+      if (allTargets.Count <= 1) {
+        continue;
+      }
+
+      var rootTarget = allTargets
+          .OrderBy(t => t.MakeConst ? 0 : 1)
+          .ThenBy(t => t.TypeSymbol.AllInterfaces.Length)
+          .FirstOrDefault(
+              candidate => allTargets.All(
+                  t => RoTypeKeyEquals_(t, candidate) ||
+                       this.IsRoTypeConvertibleTo_(t, candidate)));
+      if (rootTarget == null) {
+        continue;
+      }
+
+      var alreadyBridgedInMutable = new List<RoTypeSymbol>();
+      var alreadyBridgedInRo = new List<RoTypeSymbol>();
+      foreach (var parent in directParents) {
+        if (parent.HasAttribute<GenerateReadOnlyAttribute>() &&
+            !this.visiting_.Contains(parent)) {
+          var parentModel = this.Build(parent);
+          foreach (var b in parentModel.MutableInterfaceBridges.Where(b => b.Kind == kind)) {
+            alreadyBridgedInMutable.Add(b.TargetElementType);
+          }
+          foreach (var b in parentModel.ReadOnlyInterfaceBridges.Where(b => b.Kind == kind)) {
+            alreadyBridgedInRo.Add(b.TargetElementType);
+            alreadyBridgedInMutable.Add(b.TargetElementType);
+          }
+        }
+      }
+
+      var kindRoBridges = new List<RoInterfaceBridge>();
+      if (typeSymbol.IsInterface() &&
+          roTargets.Any(t => RoTypeKeyEquals_(t, rootTarget))) {
+        foreach (var target in roTargets) {
+          if (RoTypeKeyEquals_(target, rootTarget) ||
+              alreadyBridgedInRo.Any(b => RoTypeKeyEquals_(b, target))) {
+            continue;
+          }
+
+          kindRoBridges.Add(new RoInterfaceBridge(kind, target, rootTarget));
+        }
+      }
+
+      foreach (var target in allTargets) {
+        if (RoTypeKeyEquals_(target, rootTarget) ||
+            alreadyBridgedInMutable.Any(b => RoTypeKeyEquals_(b, target)) ||
+            kindRoBridges.Any(b => RoTypeKeyEquals_(b.TargetElementType, target))) {
+          continue;
+        }
+
+        if (!typeSymbol.IsInterface() &&
+            HasDirectComparisonImplementation_(typeSymbol, kind, target.TypeSymbol)) {
+          continue;
+        }
+
+        mutableBridges.Add(new RoInterfaceBridge(kind, target, rootTarget));
+      }
+
+      roBridges.AddRange(kindRoBridges);
+    }
+
+    return (mutableBridges, roBridges);
+  }
+
+  private static bool HasDirectComparisonImplementation_(
+      INamedTypeSymbol typeSymbol,
+      RoComparisonInterfaceKind kind,
+      ITypeSymbol targetType) {
+    var cleanTarget = targetType.WithNullableAnnotation(NullableAnnotation.None);
+    bool HasMethod(string name, int paramCount)
+      => typeSymbol.GetMembers(name).OfType<IMethodSymbol>().Any(
+          m => m.Parameters.Length == paramCount &&
+               m.Parameters.All(p => SymbolEqualityComparer.Default.Equals(
+                   p.Type.WithNullableAnnotation(NullableAnnotation.None),
+                   cleanTarget)));
+
+    return kind switch {
+        RoComparisonInterfaceKind.EQUATABLE         => HasMethod("Equals", 1),
+        RoComparisonInterfaceKind.COMPARABLE        => HasMethod("CompareTo", 1),
+        RoComparisonInterfaceKind.COMPARER          => HasMethod("Compare", 2),
+        RoComparisonInterfaceKind.EQUALITY_COMPARER => HasMethod("Equals", 2) &&
+                                                       HasMethod("GetHashCode", 1),
+        _ => false,
+    };
+  }
+
+  private Dictionary<RoComparisonInterfaceKind, List<RoTypeSymbol>> CollectComparisonElements_(
+      IReadOnlyList<IRoContainer> roots,
+      INamedTypeSymbol contextSymbol) {
+    var result = new Dictionary<RoComparisonInterfaceKind, List<RoTypeSymbol>>();
+    var visited = new HashSet<(INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable)>(
+        new ContainerKeyComparer());
+    var stack = new Stack<(IRoContainer Container, bool KeepMutableArgs)>(
+        roots.Reverse().Select(r => (r, r.KeepDeclaringTypeArgsMutable)));
+
+    while (stack.Count > 0) {
+      var (current, keepMutableArgs) = stack.Pop();
+      var effectiveKeep = keepMutableArgs || current.KeepDeclaringTypeArgsMutable;
+      if (!visited.Add((current.Symbol, current.IsReadOnlyInterface, effectiveKeep))) {
+        continue;
+      }
+
+      if (TryGetComparisonKind_(current.Symbol, out var kind)) {
+        var rawArg = current.Symbol.TypeArguments[0];
+        RoTypeSymbol item;
+        if (rawArg is INamedTypeSymbol rawNamed &&
+            !rawNamed.Exists() &&
+            this.TryResolveGeneratedReadOnlyType(rawNamed, contextSymbol) is { } resolved) {
+          item = new RoTypeSymbol(resolved, makeConst: true);
+        } else {
+          var makeConst = current.IsReadOnlyInterface && !effectiveKeep;
+          item = new RoTypeSymbol(rawArg, makeConst);
+        }
+
+        if (!result.TryGetValue(kind, out var list)) {
+          list = [];
+          result[kind] = list;
+        }
+        if (!list.Any(existing => RoTypeKeyEquals_(existing, item))) {
+          list.Add(item);
+        }
+      }
+
+      for (var i = current.ParentTypes.Count - 1; i >= 0; --i) {
+        stack.Push((current.ParentTypes[i], effectiveKeep));
+      }
+    }
+
+    return result;
+  }
+
+  private List<RoCollectionBridge> CollectCollectionBridges_(
+      INamedTypeSymbol typeSymbol) {
+    var bridges = new List<RoCollectionBridge>();
+    var seen = new HashSet<(RoCollectionBridgeKind Kind, ITypeSymbol First, ITypeSymbol? Second)>();
+    var directParents = GetDirectBaseTypeAndInterfaces(typeSymbol).ToArray();
+
+    foreach (var parent in directParents) {
+      if (parent.HasAttribute<GenerateReadOnlyAttribute>() &&
+          !this.visiting_.Contains(parent)) {
+        var parentModel = this.Build(parent);
+        foreach (var pb in parentModel.CollectionBridges) {
+          seen.Add((pb.Kind,
+                    pb.SourceTypeArgs[0].TypeSymbol,
+                    pb.SourceTypeArgs.Length > 1 ? pb.SourceTypeArgs[1].TypeSymbol : null));
+        }
+      }
+    }
+
+    foreach (var parent in directParents) {
+      if (!parent.IsGenericType) {
+        continue;
+      }
+
+      INamedTypeSymbol effectiveParent = parent;
+      if (!parent.Exists() &&
+          this.TryResolveGeneratedReadOnlyType(parent, typeSymbol) is { } resolved) {
+        effectiveParent = resolved;
+      } else if (!parent.HasAttribute<GenerateReadOnlyAttribute>() &&
+                 !IsTypeAlreadyConst(parent)) {
+        continue;
+      }
+
+      var origDef = effectiveParent.OriginalDefinition;
+      var anyArgChanges = false;
+      for (var i = 0; i < effectiveParent.TypeArguments.Length; ++i) {
+        if (!origDef.TypeParameters[i].HasAttribute<KeepMutableTypeAttribute>() &&
+            ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+                effectiveParent.TypeArguments[i],
+                origDef.TypeParameters[i],
+                this.compilation_)) {
+          anyArgChanges = true;
+          break;
+        }
+      }
+
+      if (!anyArgChanges) {
+        continue;
+      }
+
+      var map = BuildTypeParameterMap_(origDef, effectiveParent);
+      var allIfaces = origDef.Yield().Concat(origDef.AllInterfaces);
+      foreach (var origIface in allIfaces) {
+        RoCollectionBridgeKind kind;
+        if (IsMetadataType_(origIface, "System.Collections.Generic", "IAsyncEnumerable", 1)) {
+          kind = RoCollectionBridgeKind.ASYNC_ENUMERABLE;
+        } else if (origIface.IsType(typeof(IReadOnlyCollection<>))) {
+          kind = RoCollectionBridgeKind.READ_ONLY_COLLECTION;
+        } else if (IsMetadataType_(origIface, "System.Collections.Generic", "IReadOnlySet", 1)) {
+          kind = RoCollectionBridgeKind.READ_ONLY_SET;
+        } else if (origIface.IsType(typeof(IReadOnlyDictionary<,>))) {
+          kind = RoCollectionBridgeKind.READ_ONLY_DICTIONARY;
+        } else {
+          continue;
+        }
+
+        var args = origIface.TypeArguments;
+        var src0 = this.SubstituteType_(args[0], map);
+        var origTp0 = args[0] as ITypeParameterSymbol;
+        var changes0 = origTp0?.HasAttribute<KeepMutableTypeAttribute>() != true &&
+                       ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(src0, origTp0, this.compilation_);
+
+        if (kind == RoCollectionBridgeKind.READ_ONLY_DICTIONARY) {
+          var src1 = this.SubstituteType_(args[1], map);
+          var origTp1 = args[1] as ITypeParameterSymbol;
+          var changes1 = origTp1?.HasAttribute<KeepMutableTypeAttribute>() != true &&
+                         ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(src1, origTp1, this.compilation_);
+          if (!changes0 && !changes1) {
+            continue;
+          }
+
+          if (seen.Add((kind, src0, src1))) {
+            bridges.Add(new RoCollectionBridge(
+                kind,
+                [new RoTypeSymbol(src0, false), new RoTypeSymbol(src1, false)],
+                [new RoTypeSymbol(src0, changes0, origTp0), new RoTypeSymbol(src1, changes1, origTp1)]));
+          }
+        } else if (changes0 && seen.Add((kind, src0, null))) {
+          bridges.Add(new RoCollectionBridge(
+              kind,
+              [new RoTypeSymbol(src0, false)],
+              [new RoTypeSymbol(src0, true, origTp0)]));
+        }
+      }
+    }
+
+    return bridges;
+  }
+
+  private static bool RoTypeKeyEquals_(RoTypeSymbol x, RoTypeSymbol y)
+    => SymbolEqualityComparer.Default.Equals(
+           x.TypeSymbol.WithNullableAnnotation(NullableAnnotation.None),
+           y.TypeSymbol.WithNullableAnnotation(NullableAnnotation.None)) &&
+       (x.MakeConst == y.MakeConst ||
+        !ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(x.TypeSymbol, null));
 
   private sealed class ContainerKeyComparer
       : IEqualityComparer<(INamedTypeSymbol Symbol, bool IsReadOnly, bool KeepDeclaringTypeArgsMutable)> {

@@ -26,7 +26,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\GenerateReadOnly\GenerateReadOnly.csproj" PrivateAssets="all" OutputItemType="Analyzer" />
+    <ProjectReference Include="..\GenerateReadOnly\GenerateReadOnly.csproj" PrivateAssets="all" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\GenerateReadOnly.Runtime\GenerateReadOnly.Runtime.csproj" />
   </ItemGroup>
 
 </Project>

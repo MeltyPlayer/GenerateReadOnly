@@ -24,6 +24,8 @@ internal static class ReadOnlyGeneratorTestUtil {
           .AddReferences(
               ((string) AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
               .Split(Path.PathSeparator)
+              .Append(typeof(GenerateReadOnlyAttribute).Assembly.Location)
+              .Distinct(StringComparer.OrdinalIgnoreCase)
               .Select(path => MetadataReference.CreateFromFile(path)));
 
   public static void AssertGenerated(string src, params string[] expected) {

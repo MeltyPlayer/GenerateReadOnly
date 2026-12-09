@@ -8,7 +8,17 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <GetTargetPathDependsOn>$(GetTargetPathDependsOn);GetDependencyTargetPaths</GetTargetPathDependsOn>
   </PropertyGroup>
+
+  <Target Name="GetDependencyTargetPaths">
+    <ItemGroup>
+      <TargetPathWithTargetPlatformMoniker Include="$(MSBuildProjectDirectory)\$(OutputPath)GenerateReadOnly.Runtime.dll" IncludeRuntimeDependency="false" />
+    </ItemGroup>
+  </Target>
 
   <PropertyGroup>
     <PackageProjectUrl>https://github.com/MeltyPlayer/GenerateReadOnly</PackageProjectUrl>
@@ -23,6 +33,19 @@
   <ItemGroup>
     <None Include="..\README.md" Pack="true" PackagePath="\" />
     <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="..\GenerateReadOnly.Runtime\bin\$(Configuration)\netstandard2.0\GenerateReadOnly.Runtime.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="..\GenerateReadOnly.Runtime\bin\$(Configuration)\netstandard2.0\GenerateReadOnly.Runtime.dll" Pack="true" PackagePath="lib/netstandard2.0" Visible="false" />
+    <None Include="..\GenerateReadOnly.Runtime\bin\$(Configuration)\net8.0\GenerateReadOnly.Runtime.dll" Pack="true" PackagePath="lib/net8.0" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="_BuildRuntimeNet8" BeforeTargets="_GetPackageFiles" Condition="'$(NoBuild)' != 'true'">
+    <MSBuild Projects="..\GenerateReadOnly.Runtime\GenerateReadOnly.Runtime.csproj"
+             Properties="Configuration=$(Configuration);TargetFramework=net8.0"
+             BuildInParallel="false" />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GenerateReadOnly.Runtime\GenerateReadOnly.Runtime.csproj" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

@@ -29,6 +29,12 @@ public class ReadOnlyTypeGenerator
       GenerateSourcesForNamedType(INamedTypeSymbol symbol,
                                   SemanticModel semanticModel,
                                   TypeDeclarationSyntax syntax) {
+    if (symbol.IsInterface() &&
+        !ReadOnlyTypeGeneratorUtil.SupportsDefaultInterfaceImplementations(
+            semanticModel.Compilation)) {
+      yield break;
+    }
+
     yield return ($"{symbol.GetUniqueNameForGenerator()}_readOnly.g.cs",
                   GenerateSourceForNamedType(
                       symbol,
@@ -770,6 +776,10 @@ public class ReadOnlyTypeGenerator
                 semanticModel,
                 syntax) is { HasError: false, Expression: "__ro_x0" }) {
           body = $"((System.Collections.Generic.IAsyncEnumerable<{srcName}>) this).GetAsyncEnumerator(cancellationToken)";
+        } else if (!ReadOnlyTypeGeneratorUtil.SupportsAsyncEnumerableAdapter(
+                       semanticModel.Compilation)) {
+          // Diagnostic GRO005 is reported by analyzer when WrapAsyncEnumerable is unavailable.
+          body = "throw new global::System.NotSupportedException()";
         } else {
           var itemConversion = ConvertExpression_(
               typeSymbol,
@@ -810,6 +820,9 @@ public class ReadOnlyTypeGenerator
         var tgtType = bridge.TargetTypeArgs[0];
         var srcName = FormatRoType_(typeSymbol, srcType, semanticModel, syntax);
         var tgtName = FormatRoType_(typeSymbol, tgtType, semanticModel, syntax);
+        var supportsReadOnlySetAdapter =
+            ReadOnlyTypeGeneratorUtil.SupportsReadOnlySetAdapter(
+                semanticModel.Compilation);
         var itemConversion = ConvertExpression_(
             typeSymbol,
             new RoTypeSymbol(
@@ -819,8 +832,9 @@ public class ReadOnlyTypeGenerator
             "__ro_x0",
             semanticModel,
             syntax);
-        var wrapped =
-            $"global::readOnly.runtime.ReadOnlyAdapters.WrapReadOnlySet<{srcName}, {tgtName}>((System.Collections.Generic.IReadOnlySet<{srcName}>) this, __ro_x0 => {itemConversion})";
+        var wrapped = supportsReadOnlySetAdapter
+            ? $"global::readOnly.runtime.ReadOnlyAdapters.WrapReadOnlySet<{srcName}, {tgtName}>((System.Collections.Generic.IReadOnlySet<{srcName}>) this, __ro_x0 => {itemConversion})"
+            : null;
 
         sw.Write("bool System.Collections.Generic.IReadOnlySet<")
           .Write(tgtName)
@@ -847,10 +861,10 @@ public class ReadOnlyTypeGenerator
             .Write("(System.Collections.Generic.IEnumerable<")
             .Write(tgtName)
             .Write("> other) => ")
-            .Write(wrapped)
-            .Write(".")
-            .Write(setMethod)
-            .WriteLine("(other);");
+            .Write(wrapped != null
+                       ? $"{wrapped}.{setMethod}(other)"
+                       : "throw new global::System.NotSupportedException()")
+            .WriteLine(";");
         }
         break;
       }

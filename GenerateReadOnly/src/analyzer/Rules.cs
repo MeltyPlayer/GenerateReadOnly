@@ -41,7 +41,7 @@ public static partial class Rules {
     = CreateDiagnosticDescriptor_(
         "GRO004",
         "Type cannot implement a generated read-only interface",
-        $"Type '{{0}}' is static or a ref struct and cannot be annotated with {nameof(GenerateReadOnlyAttribute)}.");
+        $"Type '{{0}}' cannot be annotated with {nameof(GenerateReadOnlyAttribute)}: {{1}}");
 
   public static DiagnosticDescriptor UnsafeReadOnlyCast { get; }
     = CreateDiagnosticDescriptor_(

@@ -200,11 +200,28 @@ internal static class ReadOnlyTypeGeneratorUtil {
     return false;
   }
 
+  internal static bool SupportsDefaultInterfaceImplementations(
+      Compilation? compilation) {
+    if (compilation == null) {
+      return true;
+    }
+
+    var runtimeFeature = compilation.GetTypeByMetadataName(
+        "System.Runtime.CompilerServices.RuntimeFeature");
+    return runtimeFeature
+               ?.GetMembers("DefaultImplementationsOfInterfaces")
+               .Any() == true;
+  }
+
   internal static bool SupportsReadOnlySetAdapter(Compilation? compilation)
     => SupportsRuntimeAdapter_(
-        compilation,
-        "System.Collections.Generic.IReadOnlySet`1",
-        "WrapSet");
+           compilation,
+           "System.Collections.Generic.IReadOnlySet`1",
+           "WrapSet") &&
+       SupportsRuntimeAdapter_(
+           compilation,
+           "System.Collections.Generic.IReadOnlySet`1",
+           "WrapReadOnlySet");
 
   internal static bool SupportsAsyncEnumerableAdapter(Compilation? compilation)
     => SupportsRuntimeAdapter_(

@@ -126,6 +126,37 @@ internal class PartialTests {
   }
 
   [Test]
+  public void TestReportsDiagnosticForInterfaceWhenRuntimeLacksDefaultImplementations() {
+    var noDimCompilation = ReadOnlyGeneratorTestUtil
+        .CreateCompilationWithoutDefaultInterfaceImplementations();
+    const string src = """
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IFoo {
+          int Value { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial class Bar {
+          public int Value { get; set; }
+        }
+        """;
+
+    ReadOnlyGeneratorTestUtil.AssertAnalyzerDiagnostics(
+        noDimCompilation,
+        src,
+        Rules.UnsupportedTargetType);
+
+    var runResult = ReadOnlyGeneratorTestUtil.AssertCompilesWithGenerated(
+        noDimCompilation,
+        src);
+    Assert.AreEqual(1, runResult.GeneratedTrees.Length);
+  }
+
+  [Test]
   public void TestRuleDiagnosticIdsUseGroPrefix() {
     Assert.AreEqual("GRO001", Rules.TypeMustBePartial.Id);
     Assert.AreEqual("GRO002", Rules.ParentTypeMustBePartial.Id);

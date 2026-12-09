@@ -173,4 +173,66 @@ internal class AdapterConversionTests {
 
         """);
   }
+
+  [Test]
+  public void TestGatesUnavailableAsyncEnumerableAndSetAdaptersWithGro005WhileAllowingCovariance() {
+    var preNet5Compilation = ReadOnlyGeneratorTestUtil
+        .CreateCompilationWithoutPreNet5Adapters();
+    const string src = """
+        using readOnly;
+        using System.Collections.Generic;
+        using System.Threading;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial class RefItem {
+          public int X { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial struct ValStruct {
+          public int X { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial class AsyncBase<T> : IAsyncEnumerable<T> {
+          public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+            => null!;
+        }
+
+        [GenerateReadOnly]
+        public partial class SetBase<T> : IReadOnlySet<T> {
+          public int Count => 0;
+          public bool Contains(T item) => false;
+          public bool IsProperSubsetOf(IEnumerable<T> other) => false;
+          public bool IsProperSupersetOf(IEnumerable<T> other) => false;
+          public bool IsSubsetOf(IEnumerable<T> other) => false;
+          public bool IsSupersetOf(IEnumerable<T> other) => false;
+          public bool Overlaps(IEnumerable<T> other) => false;
+          public bool SetEquals(IEnumerable<T> other) => false;
+          public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>) []).GetEnumerator();
+          System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        [GenerateReadOnly]
+        public partial class CovariantAsyncSub : AsyncBase<RefItem>;
+
+        [GenerateReadOnly]
+        public partial class StructAsyncSub : AsyncBase<ValStruct>;
+
+        [GenerateReadOnly]
+        public partial class RefSetSub : SetBase<RefItem>;
+        """;
+
+    ReadOnlyGeneratorTestUtil.AssertAnalyzerDiagnostics(
+        preNet5Compilation,
+        src,
+        Rules.UnsafeReadOnlyCast,
+        Rules.UnsafeReadOnlyCast);
+
+    ReadOnlyGeneratorTestUtil.AssertCompilesWithGenerated(
+        preNet5Compilation,
+        src);
+  }
 }

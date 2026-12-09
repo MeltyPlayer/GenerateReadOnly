@@ -89,7 +89,23 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
           Rules.ReportDiagnostic(
               context,
               symbol,
-              Rules.UnsupportedTargetType);
+              Rules.UnsupportedTargetType,
+              symbol.Name,
+              "static types and ref structs are not supported.");
+        }
+        return;
+      }
+
+      if (symbol.IsInterface() &&
+          !ReadOnlyTypeGeneratorUtil.SupportsDefaultInterfaceImplementations(
+              context.SemanticModel.Compilation)) {
+        if (IsCanonicalDeclaration_(symbol, syntax, context.CancellationToken)) {
+          Rules.ReportDiagnostic(
+              context,
+              symbol,
+              Rules.UnsupportedTargetType,
+              symbol.Name,
+              "interfaces require runtime support for default interface implementations.");
         }
         return;
       }
@@ -228,6 +244,8 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
           }
         }
       }
+
+      CheckBridgeConvertibility_(context, syntax, symbol);
     } catch (Exception exception) {
       if (Debugger.IsAttached) {
         throw;
@@ -282,6 +300,135 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
         .FirstOrDefault();
 
     return canonical == null || ReferenceEquals(canonical, syntax);
+  }
+
+  private static void CheckBridgeConvertibility_(
+      SyntaxNodeAnalysisContext context,
+      TypeDeclarationSyntax syntax,
+      INamedTypeSymbol symbol) {
+    var model = new RoContainerBuilder(context.SemanticModel.Compilation)
+        .Build(symbol);
+
+    foreach (var enumBridge in model.EnumerableBridges) {
+      if (enumBridge.IsCovariantlyConvertible) {
+        continue;
+      }
+
+      var conv = ReadOnlyConversionBuilder.BuildConversion(
+          symbol,
+          enumBridge.TargetElementType.SymbolForAttributeChecks,
+          enumBridge.SourceElementType.TypeSymbol,
+          "_",
+          context.SemanticModel,
+          syntax);
+      if (conv.HasError) {
+        Rules.ReportDiagnostic(
+            context,
+            symbol,
+            Rules.UnsafeReadOnlyCast,
+            symbol.Name,
+            conv.SourceTypeName ??
+            enumBridge.SourceElementType.TypeSymbol.ToDisplayString(),
+            conv.TargetTypeName ??
+            enumBridge.TargetElementType.TypeSymbol.ToDisplayString());
+      }
+    }
+
+    foreach (var bridge in model.CollectionBridges) {
+      switch (bridge.Kind) {
+        case RoCollectionBridgeKind.ASYNC_ENUMERABLE: {
+          var srcType = bridge.SourceTypeArgs[0];
+          var tgtType = bridge.TargetTypeArgs[0];
+          var conv = ReadOnlyConversionBuilder.BuildConversion(
+              symbol,
+              tgtType.SymbolForAttributeChecks,
+              srcType.TypeSymbol,
+              "_",
+              context.SemanticModel,
+              syntax);
+          var isCovariant = srcType.TypeSymbol.IsReferenceType &&
+                            conv is { HasError: false, Expression: "_" };
+          if (isCovariant) {
+            break;
+          }
+
+          if (conv.HasError ||
+              !ReadOnlyTypeGeneratorUtil.SupportsAsyncEnumerableAdapter(
+                  context.SemanticModel.Compilation)) {
+            var srcName = srcType.TypeSymbol.ToDisplayString();
+            var tgtName = symbol
+                .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+                    tgtType.TypeSymbol,
+                    context.SemanticModel,
+                    syntax,
+                    tgtType.SymbolForAttributeChecks);
+            Rules.ReportDiagnostic(
+                context,
+                symbol,
+                Rules.UnsafeReadOnlyCast,
+                symbol.Name,
+                $"System.Collections.Generic.IAsyncEnumerable<{srcName}>",
+                $"System.Collections.Generic.IAsyncEnumerable<{tgtName}>");
+          }
+          break;
+        }
+        case RoCollectionBridgeKind.READ_ONLY_SET: {
+          var srcType = bridge.SourceTypeArgs[0];
+          var tgtType = bridge.TargetTypeArgs[0];
+          var conv = ReadOnlyConversionBuilder.BuildConversion(
+              symbol,
+              tgtType.SymbolForAttributeChecks,
+              srcType.TypeSymbol,
+              "_",
+              context.SemanticModel,
+              syntax);
+          if (conv.HasError ||
+              !ReadOnlyTypeGeneratorUtil.SupportsReadOnlySetAdapter(
+                  context.SemanticModel.Compilation)) {
+            var srcName = srcType.TypeSymbol.ToDisplayString();
+            var tgtName = symbol
+                .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+                    tgtType.TypeSymbol,
+                    context.SemanticModel,
+                    syntax,
+                    tgtType.SymbolForAttributeChecks);
+            Rules.ReportDiagnostic(
+                context,
+                symbol,
+                Rules.UnsafeReadOnlyCast,
+                symbol.Name,
+                $"System.Collections.Generic.IReadOnlySet<{srcName}>",
+                $"System.Collections.Generic.IReadOnlySet<{tgtName}>");
+          }
+          break;
+        }
+        case RoCollectionBridgeKind.READ_ONLY_DICTIONARY: {
+          var srcValType = bridge.SourceTypeArgs[1];
+          var tgtValType = bridge.TargetTypeArgs[1];
+          if (!tgtValType.MakeConst) {
+            break;
+          }
+
+          var conv = ReadOnlyConversionBuilder.BuildConversion(
+              symbol,
+              tgtValType.SymbolForAttributeChecks,
+              srcValType.TypeSymbol,
+              "_",
+              context.SemanticModel,
+              syntax);
+          if (conv.HasError) {
+            Rules.ReportDiagnostic(
+                context,
+                symbol,
+                Rules.UnsafeReadOnlyCast,
+                symbol.Name,
+                conv.SourceTypeName ?? srcValType.TypeSymbol.ToDisplayString(),
+                conv.TargetTypeName ?? tgtValType.TypeSymbol.ToDisplayString());
+          }
+          break;
+        }
+      }
+    }
   }
 
   private static void CheckReadOnlyInterfaceNameCollision_(

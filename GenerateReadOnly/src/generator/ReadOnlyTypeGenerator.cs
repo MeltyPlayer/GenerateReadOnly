@@ -866,15 +866,51 @@ public class ReadOnlyTypeGenerator
             ? $"global::readOnly.runtime.ReadOnlyAdapters.WrapReadOnlySet<{srcName}, {tgtName}>((System.Collections.Generic.IReadOnlySet<{srcName}>) this, __ro_x0 => {itemConversion})"
             : null;
 
+        var srcUnwrapped = srcType.TypeSymbol
+            .UnwrapNullable()
+            .WithNullableAnnotation(NullableAnnotation.None);
+        var srcPatternName = FormatRoType_(
+            typeSymbol,
+            new RoTypeSymbol(
+                srcUnwrapped,
+                makeConst: false,
+                srcType.SymbolForAttributeChecks),
+            semanticModel,
+            syntax);
+        var allowsNull =
+            !srcType.TypeSymbol.IsValueType ||
+            srcType.TypeSymbol.IsType(typeof(Nullable<>));
+
         sw.Write("bool System.Collections.Generic.IReadOnlySet<")
           .Write(tgtName)
           .Write(">.Contains(")
           .Write(tgtName)
-          .Write(" item) => item is ")
-          .Write(srcName)
-          .Write(" __ro_s && ((System.Collections.Generic.IReadOnlySet<")
-          .Write(srcName)
-          .WriteLine(">) this).Contains(__ro_s);");
+          .Write(" item) => ");
+        if (allowsNull) {
+          sw.Write("(item is ")
+            .Write(srcPatternName)
+            .Write(" __ro_s && ((System.Collections.Generic.IReadOnlySet<")
+            .Write(srcName)
+            .Write(">) this).Contains(__ro_s)) || (item is null && ((System.Collections.Generic.IReadOnlySet<")
+            .Write(srcName)
+            .WriteLine(">) this).Contains(default!));");
+        } else if (srcType.TypeSymbol.TypeKind == TypeKind.TypeParameter) {
+          sw.Write("(item is ")
+            .Write(srcPatternName)
+            .Write(" __ro_s && ((System.Collections.Generic.IReadOnlySet<")
+            .Write(srcName)
+            .Write(">) this).Contains(__ro_s)) || (item is null && default(")
+            .Write(srcPatternName)
+            .Write(") is null && ((System.Collections.Generic.IReadOnlySet<")
+            .Write(srcName)
+            .WriteLine(">) this).Contains(default!));");
+        } else {
+          sw.Write("item is ")
+            .Write(srcPatternName)
+            .Write(" __ro_s && ((System.Collections.Generic.IReadOnlySet<")
+            .Write(srcName)
+            .WriteLine(">) this).Contains(__ro_s);");
+        }
 
         foreach (var setMethod in new[] {
                      "IsProperSubsetOf",

@@ -174,7 +174,11 @@ public static class ReadOnlyAdapters {
     public int Count => count();
 
     public bool Contains(TTarget item)
-      => item is TSource s && containsSource(s);
+      => item is TSource s
+          ? containsSource(s)
+          : item is null &&
+            default(TSource) is null &&
+            containsSource(default!);
 
     public bool IsProperSubsetOf(IEnumerable<TTarget> other)
       => this.ToTargetSet_().IsProperSubsetOf(other);

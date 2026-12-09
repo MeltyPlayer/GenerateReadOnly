@@ -611,4 +611,57 @@ internal class GenericDisambiguationAndFormattingTests {
         "Verify");
     Assert.IsTrue(result);
   }
+
+  [Test]
+  public void TestReadOnlySetBridgeContainsNullWhenSetContainsNull() {
+    const string src = """
+        using System.Collections;
+        using System.Collections.Generic;
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IVal {
+          int X { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface INullableSetHost : IReadOnlySet<IVal?> {
+          void Clear();
+        }
+
+        public sealed class NullableSetImpl : INullableSetHost {
+          private readonly HashSet<IVal?> set_ = [null];
+          public int Count => this.set_.Count;
+          public void Clear() {}
+          public bool Contains(IVal? item) => this.set_.Contains(item);
+          public bool IsProperSubsetOf(IEnumerable<IVal?> other) => this.set_.IsProperSubsetOf(other);
+          public bool IsProperSupersetOf(IEnumerable<IVal?> other) => this.set_.IsProperSupersetOf(other);
+          public bool IsSubsetOf(IEnumerable<IVal?> other) => this.set_.IsSubsetOf(other);
+          public bool IsSupersetOf(IEnumerable<IVal?> other) => this.set_.IsSupersetOf(other);
+          public bool Overlaps(IEnumerable<IVal?> other) => this.set_.Overlaps(other);
+          public bool SetEquals(IEnumerable<IVal?> other) => this.set_.SetEquals(other);
+          public IEnumerator<IVal?> GetEnumerator() => this.set_.GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        public sealed class ForeignReadOnlyVal : IReadOnlyVal {
+          public int X => 0;
+        }
+
+        public static class SetRunner {
+          public static bool Verify() {
+            IReadOnlyNullableSetHost ro = new NullableSetImpl();
+            return ro.Contains(null) && !ro.Contains(new ForeignReadOnlyVal());
+          }
+        }
+        """;
+
+    var result = ReadOnlyGeneratorTestUtil.CompileAndInvokeWithGenerated<bool>(
+        src,
+        "foo.bar.SetRunner",
+        "Verify");
+    Assert.IsTrue(result);
+  }
 }

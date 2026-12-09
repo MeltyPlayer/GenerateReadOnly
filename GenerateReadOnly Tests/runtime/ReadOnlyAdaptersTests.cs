@@ -75,6 +75,19 @@ internal class ReadOnlyAdaptersTests {
     Assert.AreEqual(1, wrappedRo.Count);
     Assert.IsTrue(wrappedRo.Contains(k1));
     Assert.IsFalse(wrappedRo.Contains(k2));
+    Assert.IsFalse(wrappedRo.Contains(null!));
+
+    ISet<Key?> nullableSet = new HashSet<Key?> { k1, null };
+    var wrappedNullable = ReadOnlyAdapters.WrapSet<Key?, IReadOnlyKey?>(
+        nullableSet,
+        x => x);
+    Assert.IsTrue(wrappedNullable.Contains(k1));
+    Assert.IsTrue(wrappedNullable.Contains(null));
+
+    ISet<int> valueSet = new HashSet<int> { 1 };
+    var wrappedObjFromInt = ReadOnlyAdapters.WrapSet<int, object?>(valueSet, x => x);
+    Assert.IsTrue(wrappedObjFromInt.Contains(1));
+    Assert.IsFalse(wrappedObjFromInt.Contains(null));
   }
 
   [Test]

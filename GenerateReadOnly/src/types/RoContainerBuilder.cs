@@ -958,17 +958,10 @@ internal sealed class RoContainerBuilder {
       case RoIndexer indexer: {
         var subType = SubstituteType_(indexer.Type.TypeSymbol, map);
         var subParams = indexer.Parameters
-            .Select(p => new RoParameterInfo(
-                        p.Symbol,
-                        p.Name,
-                        new RoTypeSymbol(
-                            SubstituteType_(p.Type.TypeSymbol, map),
-                            p.Type.MakeConst,
-                            p.Type.SymbolForAttributeChecks),
-                        p.RefKind,
-                        p.IsParams,
-                        p.HasExplicitDefaultValue,
-                        p.ExplicitDefaultValue))
+            .Select(p => SubstituteParameter_(
+                        p,
+                        indexer.IsReadOnlyInterfaceMember,
+                        map))
             .ToArray();
         return new RoIndexer(
             (IPropertySymbol) indexer.UnderlyingSymbol,
@@ -982,7 +975,8 @@ internal sealed class RoContainerBuilder {
             indexer.HasSetter,
             indexer.IsConstMember,
             indexer.IsReadOnlyInterfaceMember,
-            indexer.RequiresNewModifier);
+            indexer.RequiresNewModifier,
+            indexer.ReturnRefKind);
       }
       case RoProperty prop: {
         var subType = SubstituteType_(prop.Type.TypeSymbol, map);
@@ -997,22 +991,16 @@ internal sealed class RoContainerBuilder {
             prop.HasSetter,
             prop.IsConstMember,
             prop.IsReadOnlyInterfaceMember,
-            prop.RequiresNewModifier);
+            prop.RequiresNewModifier,
+            prop.ReturnRefKind);
       }
       case RoMethod method: {
         var subRet = SubstituteType_(method.ReturnType.TypeSymbol, map);
         var subParams = method.Parameters
-            .Select(p => new RoParameterInfo(
-                        p.Symbol,
-                        p.Name,
-                        new RoTypeSymbol(
-                            SubstituteType_(p.Type.TypeSymbol, map),
-                            p.Type.MakeConst,
-                            p.Type.SymbolForAttributeChecks),
-                        p.RefKind,
-                        p.IsParams,
-                        p.HasExplicitDefaultValue,
-                        p.ExplicitDefaultValue))
+            .Select(p => SubstituteParameter_(
+                        p,
+                        method.IsReadOnlyInterfaceMember,
+                        map))
             .ToArray();
         return new RoMethod(
             (IMethodSymbol) method.UnderlyingSymbol,
@@ -1025,11 +1013,41 @@ internal sealed class RoContainerBuilder {
             method.TypeParameters,
             method.IsConstMember,
             method.IsReadOnlyInterfaceMember,
-            method.RequiresNewModifier);
+            method.RequiresNewModifier,
+            method.ReturnRefKind);
       }
       default:
         return member;
     }
+  }
+
+  private static RoParameterInfo SubstituteParameter_(
+      RoParameterInfo parameter,
+      bool isReadOnlyInterfaceMember,
+      IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map) {
+    var origType = parameter.Type.TypeSymbol;
+    var subType = SubstituteType_(origType, map);
+    var makeConst = parameter.Type.MakeConst;
+    if (!makeConst &&
+        isReadOnlyInterfaceMember &&
+        origType is ITypeParameterSymbol origTp &&
+        subType is not ITypeParameterSymbol &&
+        !((parameter.Type.SymbolForAttributeChecks ?? origTp)
+              .HasAttribute<KeepMutableTypeAttribute>())) {
+      makeConst = true;
+    }
+
+    return new RoParameterInfo(
+        parameter.Symbol,
+        parameter.Name,
+        new RoTypeSymbol(
+            subType,
+            makeConst,
+            parameter.Type.SymbolForAttributeChecks),
+        parameter.RefKind,
+        parameter.IsParams,
+        parameter.HasExplicitDefaultValue,
+        parameter.ExplicitDefaultValue);
   }
 
   private static ITypeSymbol SubstituteType_(
@@ -1041,7 +1059,8 @@ internal sealed class RoContainerBuilder {
           : repl;
     }
 
-    if (type is INamedTypeSymbol { IsGenericType: true } named) {
+    if (type is INamedTypeSymbol { IsGenericType: true } named &&
+        named.TypeArguments.Length > 0) {
       var args = named.TypeArguments.Select(a => SubstituteType_(a, map))
                       .ToArray();
       return named.OriginalDefinition

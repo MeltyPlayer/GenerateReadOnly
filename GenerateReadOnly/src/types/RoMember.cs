@@ -55,6 +55,24 @@ internal sealed class RoMemberSignature : IEquatable<RoMemberSignature> {
     };
   }
 
+  public static RoMemberSignature CreateMethod(
+      string name,
+      int typeParameterCount,
+      IReadOnlyList<RoParameterInfo> parameters)
+    => new(RoMemberKind.Method,
+           name,
+           typeParameterCount,
+           parameters.Select(p => (p.Type.TypeSymbol, p.RefKind))
+                     .ToImmutableArray());
+
+  public static RoMemberSignature CreateIndexer(
+      IReadOnlyList<RoParameterInfo> parameters)
+    => new(RoMemberKind.Indexer,
+           "this",
+           0,
+           parameters.Select(p => (p.Type.TypeSymbol, p.RefKind))
+                     .ToImmutableArray());
+
   public static RoMemberSignature FromRoMember(IRoMember member) {
     return member switch {
         IRoIndexer indexer => new RoMemberSignature(
@@ -207,7 +225,10 @@ internal sealed class RoMethod(
   public bool IsReadOnlyInterfaceMember { get; } = isReadOnlyInterfaceMember;
   public bool RequiresNewModifier { get; } = requiresNewModifier;
   public RoMemberSignature Signature { get; }
-    = RoMemberSignature.FromSymbol(underlyingSymbol);
+    = RoMemberSignature.CreateMethod(
+        underlyingSymbol.Name,
+        typeParameters.Count,
+        parameters);
 }
 
 internal sealed class RoProperty(
@@ -259,5 +280,5 @@ internal sealed class RoIndexer(
   public bool IsReadOnlyInterfaceMember { get; } = isReadOnlyInterfaceMember;
   public bool RequiresNewModifier { get; } = requiresNewModifier;
   public RoMemberSignature Signature { get; }
-    = RoMemberSignature.FromSymbol(underlyingSymbol);
+    = RoMemberSignature.CreateIndexer(parameters);
 }

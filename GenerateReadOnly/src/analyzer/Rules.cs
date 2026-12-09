@@ -41,21 +41,31 @@ public static partial class Rules {
         "Exception",
         "Ran into an exception while processing symbol '{0}',{1}");
 
+  public static DiagnosticDescriptor UnsafeReadOnlyCast { get; }
+    = new("GRO005",
+          "Cannot safely convert member to read-only type",
+          "Member '{0}' cannot be safely converted from '{1}' to '{2}'. Annotate it with [KeepMutableType] or use a covariant read-only interface.",
+          "GenerateReadOnlyAnalyzer",
+          DiagnosticSeverity.Error,
+          true);
+
 
   public static Diagnostic CreateDiagnostic(
       ISymbol symbol,
-      DiagnosticDescriptor descriptor)
+      DiagnosticDescriptor descriptor,
+      params object[] messageArgs)
     => Diagnostic.Create(
         descriptor,
         symbol.Locations.First(),
-        symbol.Name);
+        messageArgs.Length > 0 ? messageArgs : [symbol.Name]);
 
   public static void ReportDiagnostic(
       SyntaxNodeAnalysisContext? context,
       ISymbol symbol,
-      DiagnosticDescriptor descriptor)
+      DiagnosticDescriptor descriptor,
+      params object[] messageArgs)
     => context?.ReportDiagnostic(
-        Rules.CreateDiagnostic(symbol, descriptor));
+        Rules.CreateDiagnostic(symbol, descriptor, messageArgs));
 
   public static Diagnostic CreateExceptionDiagnostic(
       ISymbol symbol,

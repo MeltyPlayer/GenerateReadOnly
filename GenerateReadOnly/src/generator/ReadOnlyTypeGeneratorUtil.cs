@@ -373,14 +373,20 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return false;
     }
 
-    if (symbol.IsGeneric(out _, out var typeArguments) &&
-        typeArguments.Any(typeArgument => typeArgument
-                              .HasAttribute<GenerateReadOnlyAttribute>())) {
-      return true;
+    if (symbol.HasBuiltInReadOnlyType(out _,
+                                      out var canImplicitlyConvert)) {
+      if (!canImplicitlyConvert) {
+        return true;
+      }
+
+      var named = (INamedTypeSymbol) symbol;
+      return named.TypeArguments.Any(
+          a => ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(a, null));
     }
 
-    return symbol.HasBuiltInReadOnlyType(out _,
-                                          out var canImplicitlyConvert) &&
-           !canImplicitlyConvert;
+    return ReadOnlyConversionBuilder.TypeChangesUnderReadOnly_(
+               symbol,
+               symbolForAttributeChecks) &&
+           !symbol.HasAttribute<GenerateReadOnlyAttribute>();
   }
 }

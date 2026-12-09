@@ -79,6 +79,8 @@ public class ReadOnlyTypeGenerator
                   .ThenBy(x => x.interfacePrefix, StringComparer.Ordinal)
                   .ToArray();
 
+              var requiredAdapters = new HashSet<RoAdapterKind>();
+
               if (generatedMembers.Length == 0 &&
                   formattedImplementations.Length == 0) {
                 sw.Write(blockPrefix).WriteLine(";");
@@ -102,8 +104,13 @@ public class ReadOnlyTypeGenerator
                       entry,
                       interfacePrefix,
                       semanticModel,
-                      syntax);
+                      syntax,
+                      requiredAdapters);
                 }
+
+                ReadOnlyConversionBuilder.WriteRequiredAdapters(
+                    sw,
+                    requiredAdapters);
 
                 sw.ExitBlock();
               }
@@ -327,7 +334,8 @@ public class ReadOnlyTypeGenerator
       RoImplementationEntry entry,
       string interfacePrefix,
       SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax) {
+      TypeDeclarationSyntax syntax,
+      ISet<RoAdapterKind> requiredAdapters) {
     var ifaceMember = entry.InterfaceMember;
     var targetMember = entry.TargetMember;
 
@@ -345,25 +353,25 @@ public class ReadOnlyTypeGenerator
           .Write(ifaceProp.Name.EscapeKeyword());
 
         var targetName = targetProp.Name.EscapeKeyword();
-        var castPrefix = entry.CastReturnToReadOnly
-            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
-                ifaceProp.TypeInfo.SymbolForAttributeChecks,
-                ifaceProp.TypeInfo.TypeSymbol,
+        var getterExpr = ifaceProp.IsReadOnlyInterfaceMember
+            ? ConvertExpression_(
+                typeSymbol,
+                ifaceProp.TypeInfo,
+                targetName,
                 semanticModel,
-                syntax)
-            : "";
+                syntax,
+                requiredAdapters)
+            : targetName;
 
         if (!ifaceProp.HasSetter) {
           sw.Write(" => ")
-            .Write(castPrefix)
-            .Write(targetName)
+            .Write(getterExpr)
             .WriteLine(";");
         } else {
           sw.EnterBlock(" ");
           if (ifaceProp.HasGetter) {
             sw.Write("get => ")
-              .Write(castPrefix)
-              .Write(targetName)
+              .Write(getterExpr)
               .WriteLine(";");
           }
 
@@ -396,57 +404,42 @@ public class ReadOnlyTypeGenerator
             semanticModel,
             syntax);
 
-        var castPrefix = entry.CastReturnToReadOnly
-            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
-                ifaceIndexer.TypeInfo.SymbolForAttributeChecks,
-                ifaceIndexer.TypeInfo.TypeSymbol,
+        var argList = BuildArgumentListString_(
+            typeSymbol,
+            ifaceIndexer.Parameters,
+            targetIndexer.Parameters,
+            entry.CastParametersToTargetType,
+            semanticModel,
+            syntax);
+        var indexerAccess = $"this[{argList}]";
+        var getterExpr = ifaceIndexer.IsReadOnlyInterfaceMember
+            ? ConvertExpression_(
+                typeSymbol,
+                ifaceIndexer.TypeInfo,
+                indexerAccess,
                 semanticModel,
-                syntax)
-            : "";
+                syntax,
+                requiredAdapters)
+            : indexerAccess;
 
         if (!ifaceIndexer.HasSetter) {
           sw.Write(" => ")
-            .Write(castPrefix)
-            .Write("this[");
-          WriteArgumentList_(
-              sw,
-              typeSymbol,
-              ifaceIndexer.Parameters,
-              targetIndexer.Parameters,
-              entry.CastParametersToTargetType,
-              semanticModel,
-              syntax);
-          sw.WriteLine("];");
+            .Write(getterExpr)
+            .WriteLine(";");
         } else {
           sw.EnterBlock(" ");
           if (ifaceIndexer.HasGetter) {
             sw.Write("get => ")
-              .Write(castPrefix)
-              .Write("this[");
-            WriteArgumentList_(
-                sw,
-                typeSymbol,
-                ifaceIndexer.Parameters,
-                targetIndexer.Parameters,
-                entry.CastParametersToTargetType,
-                semanticModel,
-                syntax);
-            sw.WriteLine("];");
+              .Write(getterExpr)
+              .WriteLine(";");
           }
 
           var setterCast = entry.CastSetterValueToTargetType
               ? $"({FormatRoType_(typeSymbol, targetIndexer.TypeInfo, semanticModel, syntax)}) "
               : "";
-          sw.Write("set => this[");
-          WriteArgumentList_(
-              sw,
-              typeSymbol,
-              ifaceIndexer.Parameters,
-              targetIndexer.Parameters,
-              entry.CastParametersToTargetType,
-              semanticModel,
-              syntax);
-          sw.Write("] = ")
+          sw.Write("set => ")
+            .Write(indexerAccess)
+            .Write(" = ")
             .Write(setterCast)
             .WriteLine("value;");
           sw.ExitBlock();
@@ -472,31 +465,89 @@ public class ReadOnlyTypeGenerator
             semanticModel,
             syntax);
 
-        var castPrefix = entry.CastReturnToReadOnly
-            ? typeSymbol.GetCStyleCastToReadOnlyIfNeeded(
-                ifaceMethod.ReturnTypeInfo.SymbolForAttributeChecks,
-                ifaceMethod.ReturnTypeInfo.TypeSymbol,
-                semanticModel,
-                syntax)
-            : "";
-
-        sw.Write(" => ")
-          .Write(castPrefix)
-          .Write(accessName)
-          .Write(ifaceMethod.TypeParameters.GetGenericParameters())
-          .Write("(");
-        WriteArgumentList_(
-            sw,
+        var argList = BuildArgumentListString_(
             typeSymbol,
             ifaceMethod.Parameters,
             targetMethod.Parameters,
             entry.CastParametersToTargetType,
             semanticModel,
             syntax);
-        sw.WriteLine(");");
+        var callExpr =
+            $"{accessName}{ifaceMethod.TypeParameters.GetGenericParameters()}({argList})";
+        var returnExpr = ifaceMethod.IsReadOnlyInterfaceMember
+            ? ConvertExpression_(
+                typeSymbol,
+                ifaceMethod.ReturnTypeInfo,
+                callExpr,
+                semanticModel,
+                syntax,
+                requiredAdapters)
+            : callExpr;
+
+        sw.Write(" => ")
+          .Write(returnExpr)
+          .WriteLine(";");
         break;
       }
     }
+  }
+
+  private static string ConvertExpression_(
+      INamedTypeSymbol typeSymbol,
+      RoTypeSymbol typeInfo,
+      string expression,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax,
+      ISet<RoAdapterKind> requiredAdapters) {
+    var result = ReadOnlyConversionBuilder.BuildConversion(
+        typeSymbol,
+        typeInfo.SymbolForAttributeChecks,
+        typeInfo.TypeSymbol,
+        expression,
+        semanticModel,
+        syntax,
+        requiredAdapters);
+    if (!result.HasError) {
+      return result.Expression;
+    }
+
+    // Fallback when conversion is invalid (diagnostic GRO005 is reported by analyzer).
+    var targetType = FormatRoType_(typeSymbol, typeInfo, semanticModel, syntax);
+    return $"({targetType})(object) {expression}";
+  }
+
+  private static string BuildArgumentListString_(
+      INamedTypeSymbol typeSymbol,
+      IReadOnlyList<RoParameterInfo> ifaceParams,
+      IReadOnlyList<RoParameterInfo> targetParams,
+      IReadOnlyList<bool> castParams,
+      SemanticModel semanticModel,
+      TypeDeclarationSyntax syntax) {
+    var sb = new StringBuilder();
+    for (var i = 0; i < ifaceParams.Count; ++i) {
+      if (i > 0) {
+        sb.Append(", ");
+      }
+
+      var param = ifaceParams[i];
+      var needCast = i < castParams.Count && castParams[i];
+      if (needCast) {
+        var targetTypeText = FormatRoType_(
+            typeSymbol,
+            targetParams[i].Type,
+            semanticModel,
+            syntax);
+        sb.Append($"({targetTypeText}) ");
+      } else {
+        var refKindString = param.RefKind.GetRefKindString();
+        if (refKindString.Length > 0) {
+          sb.Append(refKindString).Append(" ");
+        }
+      }
+
+      sb.Append(param.Name.EscapeKeyword());
+    }
+    return sb.ToString();
   }
 
   private static void WriteIndexerSignature_(
@@ -590,39 +641,6 @@ public class ReadOnlyTypeGenerator
     }
 
     sw.Write(")");
-  }
-
-  private static void WriteArgumentList_(
-      ISourceWriter sw,
-      INamedTypeSymbol typeSymbol,
-      IReadOnlyList<RoParameterInfo> ifaceParams,
-      IReadOnlyList<RoParameterInfo> targetParams,
-      IReadOnlyList<bool> castParams,
-      SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax) {
-    for (var i = 0; i < ifaceParams.Count; ++i) {
-      if (i > 0) {
-        sw.Write(", ");
-      }
-
-      var param = ifaceParams[i];
-      var needCast = i < castParams.Count && castParams[i];
-      if (needCast) {
-        var targetTypeText = FormatRoType_(
-            typeSymbol,
-            targetParams[i].Type,
-            semanticModel,
-            syntax);
-        sw.Write($"({targetTypeText}) ");
-      } else {
-        var refKindString = param.RefKind.GetRefKindString();
-        if (refKindString.Length > 0) {
-          sw.Write(refKindString).Write(" ");
-        }
-      }
-
-      sw.Write(param.Name.EscapeKeyword());
-    }
   }
 }
 

@@ -5,11 +5,11 @@ namespace build;
 [GenerateReadOnly]
 public partial interface IFooBar {
   [Const]
-  public SomeType<IValueType> Method(SomeType<IValueType> value) {
+  public ISomeType<IValueType> Method(ISomeType<IValueType> value) {
     return value;
   }
 
-  public SomeType<IValueType> Property { get; set; }
+  public ISomeType<IValueType> Property { get; set; }
 
-  public SomeType<IValueType> this[SomeType<IValueType> foo] { get; set; }
+  public ISomeType<IValueType> this[ISomeType<IValueType> foo] { get; set; }
 }

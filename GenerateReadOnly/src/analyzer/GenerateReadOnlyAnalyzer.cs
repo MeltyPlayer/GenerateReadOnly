@@ -1,6 +1,8 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Linq;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -20,13 +22,17 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
     ImmutableArray.Create(
         Rules.TypeMustBePartial,
         Rules.ParentTypeMustBePartial,
-        Rules.Exception
+        Rules.Exception,
+        Rules.UnsafeReadOnlyCast
     );
 
   public override void Initialize(AnalysisContext context) {
+    context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+    context.EnableConcurrentExecution();
+
     context.RegisterSyntaxNodeAction(
         syntaxNodeContext => {
-          var syntax = syntaxNodeContext.Node as ClassDeclarationSyntax;
+          var syntax = syntaxNodeContext.Node as TypeDeclarationSyntax;
 
           var symbol =
               syntaxNodeContext.SemanticModel.GetDeclaredSymbol(syntax!);
@@ -36,21 +42,9 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
           CheckType(syntaxNodeContext, syntax!, namedTypeSymbol);
         },
-        SyntaxKind.ClassDeclaration);
-
-    context.RegisterSyntaxNodeAction(
-        syntaxNodeContext => {
-          var syntax = syntaxNodeContext.Node as StructDeclarationSyntax;
-
-          var symbol =
-              syntaxNodeContext.SemanticModel.GetDeclaredSymbol(syntax!);
-          if (symbol is not INamedTypeSymbol namedTypeSymbol) {
-            return;
-          }
-
-          CheckType(syntaxNodeContext, syntax!, namedTypeSymbol);
-        },
-        SyntaxKind.StructDeclaration);
+        SyntaxKind.ClassDeclaration,
+        SyntaxKind.StructDeclaration,
+        SyntaxKind.InterfaceDeclaration);
   }
 
   public static void CheckType(
@@ -86,10 +80,36 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
         containingType = containingType.ContainingType;
       }
 
-      ReadOnlyTypeGenerator.GenerateSourceForNamedType(
-          symbol,
-          context.SemanticModel,
-          syntax);
+      var unusedAdapters = new HashSet<RoAdapterKind>();
+      foreach (var member in symbol.ParseMembersDeclaredOnly()
+                                   .WhereApplicableForConst()) {
+        var returnType = member switch {
+            IMethodSymbol methodSymbol     => methodSymbol.ReturnType,
+            IPropertySymbol propertySymbol => propertySymbol.Type,
+            _                              => null,
+        };
+        if (returnType == null) {
+          continue;
+        }
+
+        var conversion = ReadOnlyConversionBuilder.BuildConversion(
+            symbol,
+            member,
+            returnType,
+            "_",
+            context.SemanticModel,
+            syntax,
+            unusedAdapters);
+        if (conversion.HasError) {
+          Rules.ReportDiagnostic(
+              context,
+              member,
+              Rules.UnsafeReadOnlyCast,
+              member.Name,
+              conversion.SourceTypeName ?? returnType.ToDisplayString(),
+              conversion.TargetTypeName ?? returnType.ToDisplayString());
+        }
+      }
     } catch (Exception exception) {
       if (Debugger.IsAttached) {
         throw;

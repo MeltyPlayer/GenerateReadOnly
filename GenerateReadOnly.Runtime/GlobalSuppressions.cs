@@ -1,0 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
+
+[assembly:
+    SuppressMessage("Naming",
+                    "CA1716:Identifiers should not match keywords",
+                    Justification = "Public root namespace readOnly is part of the package API.",
+                    Scope = "namespaceanddescendants",
+                    Target = "~N:readOnly")]

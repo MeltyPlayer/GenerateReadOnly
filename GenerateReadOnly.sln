@@ -9,6 +9,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "GenerateReadOnly Tests", "G
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "GenerateReadOnly Build Tests", "GenerateReadOnly Build Tests\GenerateReadOnly Build Tests.csproj", "{27516500-3785-4348-A9B0-93E220F0B7E5}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "GenerateReadOnly.Runtime", "GenerateReadOnly.Runtime\GenerateReadOnly.Runtime.csproj", "{A3D4E918-8E51-4F2B-9A40-6F2E9B71C402}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -27,6 +29,10 @@ Global
 		{27516500-3785-4348-A9B0-93E220F0B7E5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{27516500-3785-4348-A9B0-93E220F0B7E5}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{27516500-3785-4348-A9B0-93E220F0B7E5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3D4E918-8E51-4F2B-9A40-6F2E9B71C402}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3D4E918-8E51-4F2B-9A40-6F2E9B71C402}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3D4E918-8E51-4F2B-9A40-6F2E9B71C402}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3D4E918-8E51-4F2B-9A40-6F2E9B71C402}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

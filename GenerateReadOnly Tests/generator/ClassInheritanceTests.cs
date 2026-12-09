@@ -149,3 +149,4 @@ internal class ClassInheritanceTests {
         """");
   }
 }
+

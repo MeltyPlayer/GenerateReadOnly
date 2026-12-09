@@ -43,3 +43,4 @@ public class DefaultValueCompileTests {
     Assert.AreEqual(default(DefaultCustomStruct), result.Custom);
   }
 }
+

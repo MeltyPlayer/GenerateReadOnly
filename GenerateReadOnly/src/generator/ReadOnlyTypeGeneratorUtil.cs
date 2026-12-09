@@ -25,7 +25,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
     => sourceSymbol.GetQualifiedNameFromCurrentSymbol(
         referencedSymbol,
         memberSymbol,
-        ConvertName_,
+        (t, s) => ConvertName_(t, s, semanticModel.Compilation),
         r => GetNamespaceOfType(r, semanticModel, sourceDeclarationSyntax));
 
   public static string GetQualifiedNameAndGenericsFromCurrentSymbol(
@@ -66,7 +66,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
     sb.AppendGenericArgumentsFor(
         sourceSymbol,
         referencedSymbol,
-        ConvertName_,
+        (t, s) => ConvertName_(t, s, semanticModel.Compilation),
         r => GetNamespaceOfType(
             r,
             semanticModel,
@@ -150,7 +150,9 @@ internal static class ReadOnlyTypeGeneratorUtil {
       var qualifiedName = sourceSymbol.GetQualifiedNameFromCurrentSymbol(
           constraintType,
           typeParameter,
-          convertToReadOnly ? ConvertName_ : null,
+          convertToReadOnly
+              ? (t, s) => ConvertName_(t, s, semanticModel.Compilation)
+              : null,
           r => GetNamespaceOfType(r,
                                   semanticModel,
                                   sourceDeclarationSyntax,
@@ -164,7 +166,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
   }
 
   private static string ConvertName_(ITypeSymbol typeSymbol,
-                                     ISymbol? symbolForAttributeChecks) {
+                                     ISymbol? symbolForAttributeChecks,
+                                     Compilation? compilation = null) {
     var defaultName = typeSymbol.Name.EscapeKeyword();
     if ((symbolForAttributeChecks ?? typeSymbol)
         .HasAttribute<KeepMutableTypeAttribute>()) {
@@ -172,7 +175,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
     }
 
     if (typeSymbol.HasBuiltInReadOnlyType(out var builtInReadOnlyName,
-                                           out _)) {
+                                           out _,
+                                           compilation)) {
       return builtInReadOnlyName;
     }
 
@@ -184,7 +188,8 @@ internal static class ReadOnlyTypeGeneratorUtil {
   internal static bool HasBuiltInReadOnlyType(
       this ITypeSymbol symbol,
       out string readOnlyName,
-      out bool canImplicitlyConvert) {
+      out bool canImplicitlyConvert,
+      Compilation? compilation = null) {
     if (symbol.IsType(typeof(ICollection<>))) {
       readOnlyName = typeof(IReadOnlyCollection<>).GetCorrectName();
       canImplicitlyConvert = false;
@@ -204,6 +209,17 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return true;
     }
 
+    if ((symbol.IsType(typeof(ISet<>)) ||
+         symbol.IsType(typeof(HashSet<>)) ||
+         symbol.IsType(typeof(SortedSet<>))) &&
+        (compilation == null ||
+         compilation.GetTypeByMetadataName(
+             "System.Collections.Generic.IReadOnlySet`1") != null)) {
+      readOnlyName = "IReadOnlySet";
+      canImplicitlyConvert = false;
+      return true;
+    }
+
     if (symbol.IsType(typeof(Memory<>))) {
       readOnlyName = typeof(ReadOnlyMemory<>).GetCorrectName();
       canImplicitlyConvert = true;
@@ -216,7 +232,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return true;
     }
 
-    readOnlyName = default;
+    readOnlyName = default!;
     canImplicitlyConvert = false;
     return false;
   }

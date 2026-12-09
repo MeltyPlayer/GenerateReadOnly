@@ -16,6 +16,8 @@ internal enum RoAdapterKind {
   ReadOnlyCollection,
   List,
   ReadOnlyList,
+  Set,
+  ReadOnlySet,
   Dictionary,
   ReadOnlyDictionary,
   DictionaryWithKey,
@@ -42,7 +44,25 @@ internal static class ReadOnlyConversionBuilder {
       string expression,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters) {
+      ISet<RoAdapterKind> requiredAdapters,
+      RefKind returnRefKind = RefKind.None) {
+    if (returnRefKind != RefKind.None) {
+      if (TypeChangesUnderReadOnly_(
+              typeSymbol,
+              symbolForAttributeChecks,
+              semanticModel.Compilation)) {
+        return CreateError_(
+            sourceContainerSymbol,
+            symbolForAttributeChecks,
+            typeSymbol,
+            expression,
+            semanticModel,
+            syntax);
+      }
+
+      return new RoConversionResult($"ref {expression}", false);
+    }
+
     var depth = 0;
     return BuildCore_(
         sourceContainerSymbol,
@@ -308,8 +328,8 @@ internal static class ReadOnlyConversionBuilder {
       return new RoConversionResult(expression, false);
     }
 
-    // 6. Built-in collections (List<T>, IList<T>, ICollection<T>, Dictionary<K, V>, IDictionary<K, V>)
-    if (typeSymbol.HasBuiltInReadOnlyType(out _, out _)) {
+    // 6. Built-in collections (List<T>, IList<T>, ICollection<T>, ISet<T>, HashSet<T>, SortedSet<T>, Dictionary<K, V>, IDictionary<K, V>)
+    if (typeSymbol.HasBuiltInReadOnlyType(out _, out _, semanticModel.Compilation)) {
       var named = (INamedTypeSymbol) typeSymbol;
       if (named.IsType(typeof(Dictionary<,>)) ||
           named.IsType(typeof(IDictionary<,>))) {
@@ -325,11 +345,38 @@ internal static class ReadOnlyConversionBuilder {
             ref depth);
       }
 
+      if (named.IsType(typeof(ISet<>)) ||
+          named.IsType(typeof(HashSet<>)) ||
+          named.IsType(typeof(SortedSet<>))) {
+        var setElem = named.TypeArguments[0];
+        if (!TypeChangesUnderReadOnly_(setElem, null, semanticModel.Compilation) &&
+            (named.IsType(typeof(HashSet<>)) ||
+             named.IsType(typeof(SortedSet<>)))) {
+          var roType = sourceContainerSymbol
+              .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
+                  typeSymbol,
+                  semanticModel,
+                  syntax,
+                  symbolForAttributeChecks);
+          return new RoConversionResult($"({roType})(object) {expression}", false);
+        }
+
+        return BuildSequenceAdapterConversion_(
+            sourceContainerSymbol,
+            setElem,
+            expression,
+            RoAdapterKind.Set,
+            semanticModel,
+            syntax,
+            requiredAdapters,
+            ref depth);
+      }
+
       // List<T>, IList<T>, ICollection<T>
       var elemType = named.TypeArguments[0];
       var isList = named.IsType(typeof(List<>)) || named.IsType(typeof(IList<>));
-      if (!TypeChangesUnderReadOnly_(elemType, null) ||
-          (elemType.IsReferenceType && CanCovariantlyCastOrImplicit_(elemType))) {
+      if (!TypeChangesUnderReadOnly_(elemType, null, semanticModel.Compilation) ||
+          (elemType.IsReferenceType && CanCovariantlyCastOrImplicit_(elemType, semanticModel.Compilation))) {
         var roType = sourceContainerSymbol
             .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
                 typeSymbol,
@@ -350,7 +397,7 @@ internal static class ReadOnlyConversionBuilder {
           ref depth);
     }
 
-    // 7. Existing read-only collections (IReadOnlyDictionary, IReadOnlyList, IReadOnlyCollection, IEnumerable)
+    // 7. Existing read-only collections (IReadOnlyDictionary, IReadOnlySet, IReadOnlyList, IReadOnlyCollection, IEnumerable)
     if (typeSymbol is INamedTypeSymbol { IsGenericType: true } genericType) {
       if (genericType.IsType(typeof(IReadOnlyDictionary<,>))) {
         return BuildDictionaryConversion_(
@@ -365,15 +412,32 @@ internal static class ReadOnlyConversionBuilder {
             ref depth);
       }
 
+      if (genericType.GetCorrectGenericTypeName_() == "System.Collections.Generic.IReadOnlySet") {
+        var setElem = genericType.TypeArguments[0];
+        if (!TypeChangesUnderReadOnly_(setElem, null, semanticModel.Compilation)) {
+          return new RoConversionResult(expression, false);
+        }
+
+        return BuildSequenceAdapterConversion_(
+            sourceContainerSymbol,
+            setElem,
+            expression,
+            RoAdapterKind.ReadOnlySet,
+            semanticModel,
+            syntax,
+            requiredAdapters,
+            ref depth);
+      }
+
       if (genericType.IsType(typeof(IReadOnlyList<>)) ||
           genericType.IsType(typeof(IReadOnlyCollection<>)) ||
           genericType.IsType(typeof(IEnumerable<>))) {
         var elemType = genericType.TypeArguments[0];
-        if (!TypeChangesUnderReadOnly_(elemType, null)) {
+        if (!TypeChangesUnderReadOnly_(elemType, null, semanticModel.Compilation)) {
           return new RoConversionResult(expression, false);
         }
 
-        if (elemType.IsReferenceType && CanCovariantlyCastOrImplicit_(elemType)) {
+        if (elemType.IsReferenceType && CanCovariantlyCastOrImplicit_(elemType, semanticModel.Compilation)) {
           var roType = sourceContainerSymbol
               .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
                   typeSymbol,
@@ -513,6 +577,8 @@ internal static class ReadOnlyConversionBuilder {
         RoAdapterKind.ReadOnlyCollection => "__RoWrapReadOnlyCollection",
         RoAdapterKind.List               => "__RoWrapList",
         RoAdapterKind.ReadOnlyList       => "__RoWrapReadOnlyList",
+        RoAdapterKind.Set                => "__RoWrapSet",
+        RoAdapterKind.ReadOnlySet        => "__RoWrapReadOnlySet",
         _ => throw new ArgumentOutOfRangeException(nameof(adapterKind)),
     };
 
@@ -671,7 +737,8 @@ internal static class ReadOnlyConversionBuilder {
 
   public static bool TypeChangesUnderReadOnly_(
       ITypeSymbol typeSymbol,
-      ISymbol? symbolForAttributeChecks) {
+      ISymbol? symbolForAttributeChecks,
+      Compilation? compilation = null) {
     if ((symbolForAttributeChecks ?? typeSymbol)
         .HasAttribute<KeepMutableTypeAttribute>()) {
       return false;
@@ -681,26 +748,29 @@ internal static class ReadOnlyConversionBuilder {
       var named = (INamedTypeSymbol) typeSymbol;
       return TypeChangesUnderReadOnly_(
           named.TypeArguments[0],
-          named.TypeParameters[0]);
+          named.TypeParameters[0],
+          compilation);
     }
 
     if (typeSymbol.NullableAnnotation == NullableAnnotation.Annotated &&
         typeSymbol is not ITypeParameterSymbol) {
       return TypeChangesUnderReadOnly_(
           typeSymbol.WithNullableAnnotation(NullableAnnotation.None),
-          null);
+          null,
+          compilation);
     }
 
     if (typeSymbol is IArrayTypeSymbol arrayType) {
-      return TypeChangesUnderReadOnly_(arrayType.ElementType, null);
+      return TypeChangesUnderReadOnly_(arrayType.ElementType, null, compilation);
     }
 
     if (typeSymbol.IsTuple(out var tupleElements)) {
-      return tupleElements.Any(e => TypeChangesUnderReadOnly_(e.Type, null));
+      return tupleElements.Any(
+          e => TypeChangesUnderReadOnly_(e.Type, null, compilation));
     }
 
     if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>() ||
-        typeSymbol.HasBuiltInReadOnlyType(out _, out _)) {
+        typeSymbol.HasBuiltInReadOnlyType(out _, out _, compilation)) {
       return true;
     }
 
@@ -708,7 +778,8 @@ internal static class ReadOnlyConversionBuilder {
       for (var i = 0; i < genericType.TypeArguments.Length; ++i) {
         if (TypeChangesUnderReadOnly_(
                 genericType.TypeArguments[i],
-                genericType.TypeParameters[i])) {
+                genericType.TypeParameters[i],
+                compilation)) {
           return true;
         }
       }
@@ -717,17 +788,23 @@ internal static class ReadOnlyConversionBuilder {
     return false;
   }
 
+  private static string GetCorrectGenericTypeName_(
+      this INamedTypeSymbol symbol)
+    => $"{symbol.GetFullyQualifiedNamespace()}.{symbol.Name}";
+
   private static bool IsImplicitlyConvertibleToReadOnly_(
       ITypeSymbol typeSymbol,
-      ISymbol? symbolForChecks) {
+      ISymbol? symbolForChecks,
+      Compilation? compilation = null) {
     if ((symbolForChecks ?? typeSymbol).HasAttribute<KeepMutableTypeAttribute>()) {
       return true;
     }
 
-    if (typeSymbol.HasBuiltInReadOnlyType(out _, out var canImplicitlyConvert)) {
+    if (typeSymbol.HasBuiltInReadOnlyType(out _, out var canImplicitlyConvert, compilation)) {
       var named = (INamedTypeSymbol) typeSymbol;
       return canImplicitlyConvert &&
-             !named.TypeArguments.Any(a => TypeChangesUnderReadOnly_(a, null));
+             !named.TypeArguments.Any(
+                 a => TypeChangesUnderReadOnly_(a, null, compilation));
     }
 
     if (typeSymbol.HasAttribute<GenerateReadOnlyAttribute>()) {
@@ -736,30 +813,35 @@ internal static class ReadOnlyConversionBuilder {
       }
 
       if (typeSymbol is INamedTypeSymbol { IsGenericType: true } named) {
-        return !named.TypeArguments.Any(a => TypeChangesUnderReadOnly_(a, null));
+        return !named.TypeArguments.Any(
+            a => TypeChangesUnderReadOnly_(a, null, compilation));
       }
 
       return true;
     }
 
     if (typeSymbol is INamedTypeSymbol { IsGenericType: true } generic) {
-      return !generic.TypeArguments.Any(a => TypeChangesUnderReadOnly_(a, null));
+      return !generic.TypeArguments.Any(
+          a => TypeChangesUnderReadOnly_(a, null, compilation));
     }
 
-    return !TypeChangesUnderReadOnly_(typeSymbol, symbolForChecks);
+    return !TypeChangesUnderReadOnly_(typeSymbol, symbolForChecks, compilation);
   }
 
-  private static bool CanCovariantlyCastOrImplicit_(ITypeSymbol typeSymbol) {
-    if (IsImplicitlyConvertibleToReadOnly_(typeSymbol, null)) {
+  private static bool CanCovariantlyCastOrImplicit_(
+      ITypeSymbol typeSymbol,
+      Compilation? compilation = null) {
+    if (IsImplicitlyConvertibleToReadOnly_(typeSymbol, null, compilation)) {
       return true;
     }
 
-    return CanCovariantlyCast_(typeSymbol, null);
+    return CanCovariantlyCast_(typeSymbol, null, compilation);
   }
 
   private static bool CanCovariantlyCast_(
       ITypeSymbol typeSymbol,
-      ISymbol? symbolForChecks) {
+      ISymbol? symbolForChecks,
+      Compilation? compilation = null) {
     if ((symbolForChecks ?? typeSymbol).HasAttribute<KeepMutableTypeAttribute>()) {
       return typeSymbol.IsReferenceType;
     }
@@ -770,7 +852,7 @@ internal static class ReadOnlyConversionBuilder {
       }
 
       if (typeSymbol is INamedTypeSymbol { IsGenericType: true } named) {
-        return CanCovariantlyCastGeneric_(named);
+        return CanCovariantlyCastGeneric_(named, compilation);
       }
 
       return true;
@@ -784,17 +866,20 @@ internal static class ReadOnlyConversionBuilder {
           generic.IsType(typeof(IReadOnlyCollection<>)) ||
           generic.IsType(typeof(IEnumerable<>))) {
         var arg = generic.TypeArguments[0];
-        return !TypeChangesUnderReadOnly_(arg, null) ||
-               (arg.IsReferenceType && CanCovariantlyCastOrImplicit_(arg));
+        return !TypeChangesUnderReadOnly_(arg, null, compilation) ||
+               (arg.IsReferenceType &&
+                CanCovariantlyCastOrImplicit_(arg, compilation));
       }
 
-      return CanCovariantlyCastGeneric_(generic);
+      return CanCovariantlyCastGeneric_(generic, compilation);
     }
 
     return false;
   }
 
-  private static bool CanCovariantlyCastGeneric_(INamedTypeSymbol genericType) {
+  private static bool CanCovariantlyCastGeneric_(
+      INamedTypeSymbol genericType,
+      Compilation? compilation = null) {
     // Only interfaces (or [GenerateReadOnly] types whose IReadOnly* counterpart is
     // an interface) support CLR generic covariance.
     var isTargetInterface =
@@ -823,7 +908,7 @@ internal static class ReadOnlyConversionBuilder {
     for (var i = 0; i < genericType.TypeArguments.Length; ++i) {
       var typeArg = genericType.TypeArguments[i];
       var typeParam = genericType.OriginalDefinition.TypeParameters[i];
-      if (!TypeChangesUnderReadOnly_(typeArg, typeParam)) {
+      if (!TypeChangesUnderReadOnly_(typeArg, typeParam, compilation)) {
         continue;
       }
 
@@ -834,7 +919,7 @@ internal static class ReadOnlyConversionBuilder {
 
       if (variance != VarianceKind.Out ||
           !typeArg.IsReferenceType ||
-          !CanCovariantlyCastOrImplicit_(typeArg)) {
+          !CanCovariantlyCastOrImplicit_(typeArg, compilation)) {
         return false;
       }
     }
@@ -1001,6 +1086,100 @@ internal static class ReadOnlyConversionBuilder {
                            source,
                            () => source.Count,
                            i => source[i],
+                           convert);
+                     """);
+      }
+    }
+
+    if (requiredAdapters.Contains(RoAdapterKind.Set) ||
+        requiredAdapters.Contains(RoAdapterKind.ReadOnlySet)) {
+      sw.WriteLine("""
+                   private sealed class __RoSetAdapter<TSource, TTarget>
+                       : global::System.Collections.Generic.IReadOnlySet<TTarget> {
+                     private readonly global::System.Collections.Generic.IEnumerable<TSource> source_;
+                     private readonly global::System.Func<int> count_;
+                     private readonly global::System.Func<TSource, bool> containsSource_;
+                     private readonly global::System.Func<TSource, TTarget> convert_;
+
+                     public __RoSetAdapter(
+                         global::System.Collections.Generic.IEnumerable<TSource> source,
+                         global::System.Func<int> count,
+                         global::System.Func<TSource, bool> containsSource,
+                         global::System.Func<TSource, TTarget> convert) {
+                       this.source_ = source;
+                       this.count_ = count;
+                       this.containsSource_ = containsSource;
+                       this.convert_ = convert;
+                     }
+
+                     public int Count => this.count_();
+
+                     public bool Contains(TTarget item)
+                       => item is TSource s && this.containsSource_(s);
+
+                     public bool IsProperSubsetOf(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().IsProperSubsetOf(other);
+
+                     public bool IsProperSupersetOf(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().IsProperSupersetOf(other);
+
+                     public bool IsSubsetOf(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().IsSubsetOf(other);
+
+                     public bool IsSupersetOf(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().IsSupersetOf(other);
+
+                     public bool Overlaps(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().Overlaps(other);
+
+                     public bool SetEquals(
+                         global::System.Collections.Generic.IEnumerable<TTarget> other)
+                       => this.ToTargetSet_().SetEquals(other);
+
+                     private global::System.Collections.Generic.HashSet<TTarget> ToTargetSet_()
+                       => new global::System.Collections.Generic.HashSet<TTarget>(this);
+
+                     public global::System.Collections.Generic.IEnumerator<TTarget> GetEnumerator() {
+                       foreach (var item in this.source_) {
+                         yield return this.convert_(item);
+                       }
+                     }
+
+                     global::System.Collections.IEnumerator
+                         global::System.Collections.IEnumerable.GetEnumerator()
+                       => this.GetEnumerator();
+                   }
+                   """);
+
+      if (requiredAdapters.Contains(RoAdapterKind.Set)) {
+        sw.WriteLine("""
+                     private static global::System.Collections.Generic.IReadOnlySet<TTarget>
+                         __RoWrapSet<TSource, TTarget>(
+                             global::System.Collections.Generic.ISet<TSource> source,
+                             global::System.Func<TSource, TTarget> convert)
+                       => new __RoSetAdapter<TSource, TTarget>(
+                           source,
+                           () => source.Count,
+                           item => source.Contains(item),
+                           convert);
+                     """);
+      }
+
+      if (requiredAdapters.Contains(RoAdapterKind.ReadOnlySet)) {
+        sw.WriteLine("""
+                     private static global::System.Collections.Generic.IReadOnlySet<TTarget>
+                         __RoWrapReadOnlySet<TSource, TTarget>(
+                             global::System.Collections.Generic.IReadOnlySet<TSource> source,
+                             global::System.Func<TSource, TTarget> convert)
+                       => new __RoSetAdapter<TSource, TTarget>(
+                           source,
+                           () => source.Count,
+                           item => source.Contains(item),
                            convert);
                      """);
       }

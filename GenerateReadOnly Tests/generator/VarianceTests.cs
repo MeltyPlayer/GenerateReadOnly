@@ -369,7 +369,7 @@ internal class VarianceTests {
         [GenerateReadOnly]
         public partial interface IWrapper<T> {
           IEnumerable<T> First { get; }
-          ISet<T> Second { get; }
+          IReadOnlySet<T> Second { get; }
         }
         """,
         """
@@ -379,12 +379,12 @@ internal class VarianceTests {
 
         public partial interface IWrapper<T> : IReadOnlyWrapper<T> {
           System.Collections.Generic.IEnumerable<T> IReadOnlyWrapper<T>.First => First;
-          System.Collections.Generic.ISet<T> IReadOnlyWrapper<T>.Second => Second;
+          System.Collections.Generic.IReadOnlySet<T> IReadOnlyWrapper<T>.Second => Second;
         }
 
         public partial interface IReadOnlyWrapper<T> {
           public System.Collections.Generic.IEnumerable<T> First { get; }
-          public System.Collections.Generic.ISet<T> Second { get; }
+          public System.Collections.Generic.IReadOnlySet<T> Second { get; }
         }
 
         """);

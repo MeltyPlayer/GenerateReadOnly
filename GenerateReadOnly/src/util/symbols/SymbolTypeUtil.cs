@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 using readOnly.util.asserts;
 using readOnly.util.types;
@@ -63,7 +64,8 @@ public static class SymbolTypeUtil {
       Func<ITypeSymbol, ISymbol?, string>? convertName = null,
       Func<ITypeSymbol, IEnumerable<string>>? getNamespaceParts = null) {
     if (referencedSymbol.IsGeneric(out var typeParameters,
-                                   out var typeArguments)) {
+                                   out var typeArguments) &&
+        typeArguments.Length > 0) {
       sb.Append("<");
       for (var i = 0; i < typeArguments.Length; ++i) {
         if (i > 0) {
@@ -162,8 +164,12 @@ public static class SymbolTypeUtil {
       Func<ITypeSymbol, ISymbol?, string>? convertName = null,
       Func<ITypeSymbol, IEnumerable<string>?>? getNamespaceParts = null) {
     if (referencedSymbol.IsArray(out var elementType)) {
+      var arraySymbol = (IArrayTypeSymbol) referencedSymbol;
+      var commas = arraySymbol.Rank > 1
+          ? new string(',', arraySymbol.Rank - 1)
+          : "";
       return
-          $"{sourceSymbol.GetQualifiedNameFromCurrentSymbol(elementType, null, convertName, getNamespaceParts)}[]";
+          $"{sourceSymbol.GetQualifiedNameFromCurrentSymbol(elementType, null, convertName, getNamespaceParts)}[{commas}]";
     }
 
     if (referencedSymbol.IsNullable(out var nullableType)) {
@@ -204,6 +210,24 @@ public static class SymbolTypeUtil {
       return "string";
     }
 
+    if (referencedSymbol is ITypeSymbol { SpecialType: SpecialType.System_Decimal }) {
+      return "decimal";
+    }
+
+    if (referencedSymbol is ITypeSymbol { SpecialType: SpecialType.System_Object }) {
+      return "object";
+    }
+
+    if (referencedSymbol is ITypeSymbol { IsNativeIntegerType: true } nativeInt) {
+      return nativeInt.SpecialType == SpecialType.System_IntPtr
+          ? "nint"
+          : "nuint";
+    }
+
+    if (referencedSymbol.TypeKind == TypeKind.Dynamic) {
+      return "dynamic";
+    }
+
     if (referencedSymbol.IsGenericTypeParameter(out _)) {
       return referencedSymbol.Name.EscapeKeyword();
     }
@@ -234,7 +258,7 @@ public static class SymbolTypeUtil {
                           getNamespaceParts));
         if (tupleItemName.Length > 0 && tupleItemName != $"Item{1 + i}") {
           sb.Append(' ');
-          sb.Append(tupleItemName);
+          sb.Append(tupleItemName.EscapeKeyword());
         }
       }
 
@@ -291,7 +315,7 @@ public static class SymbolTypeUtil {
       }
 
       mergedNamespaceText = namespaces.Count > 0
-          ? $"{string.Join(".", namespaces)}."
+          ? $"{(!allMatching && IsLeadingSegmentShadowed_(sourceSymbol, namespaces[0]) ? "global::" : "")}{string.Join(".", namespaces)}."
           : "";
     }
 
@@ -299,6 +323,11 @@ public static class SymbolTypeUtil {
 
     foreach (var container in referencedSymbol.GetDeclaringTypesDownward()) {
       sb.Append(container.Name.EscapeKeyword());
+      sb.AppendGenericArgumentsFor(
+          sourceSymbol,
+          container,
+          null,
+          getNamespaceParts);
       sb.Append('.');
     }
 
@@ -314,30 +343,38 @@ public static class SymbolTypeUtil {
     return sb.ToString();
   }
 
+  private static bool IsLeadingSegmentShadowed_(
+      ITypeSymbol sourceSymbol,
+      string firstSegment) {
+    var unescaped = firstSegment.StartsWith("@", StringComparison.Ordinal)
+        ? firstSegment.Substring(1)
+        : firstSegment;
+
+    var currentType = sourceSymbol as INamedTypeSymbol ?? sourceSymbol.ContainingType;
+    while (currentType != null) {
+      if (currentType.GetMembers(unescaped).Length > 0 ||
+          string.Equals(currentType.Name, unescaped, StringComparison.Ordinal)) {
+        return true;
+      }
+
+      currentType = currentType.ContainingType;
+    }
+
+    var currentNs = sourceSymbol.ContainingNamespace;
+    while (currentNs != null && !currentNs.IsGlobalNamespace) {
+      if (currentNs.GetMembers(unescaped).Any()) {
+        return true;
+      }
+
+      currentNs = currentNs.ContainingNamespace;
+    }
+
+    return false;
+  }
+
   public static string EscapeKeyword(this string text)
     => !text.IsKeyword() ? text : $"@{text}";
 
   public static bool IsKeyword(this string text)
-    => text is "as"
-               or "bool"
-               or "char"
-               or "class"
-               or "const"
-               or "double"
-               or "float"
-               or "for"
-               or "foreach"
-               or "in"
-               or "int"
-               or "internal"
-               or "public"
-               or "private"
-               or "protected"
-               or "short"
-               or "static"
-               or "string"
-               or "struct"
-               or "this"
-               or "unmanaged"
-               or "void";
+    => SyntaxFacts.GetKeywordKind(text) != SyntaxKind.None;
 }

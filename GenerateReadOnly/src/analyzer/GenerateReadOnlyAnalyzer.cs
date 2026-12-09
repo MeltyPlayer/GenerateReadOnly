@@ -111,10 +111,18 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
 
       foreach (var member in symbol.ParseMembersDeclaredOnly()
                                    .WhereApplicableForConst(symbol)) {
-        var returnType = member switch {
-            IMethodSymbol methodSymbol     => methodSymbol.ReturnType,
-            IPropertySymbol propertySymbol => propertySymbol.Type,
-            _                              => null,
+        var (returnType, returnRefKind) = member switch {
+            IMethodSymbol methodSymbol => (
+                methodSymbol.ReturnType,
+                methodSymbol.ReturnsByRef || methodSymbol.ReturnsByRefReadonly
+                    ? RefKind.RefReadOnly
+                    : RefKind.None),
+            IPropertySymbol propertySymbol => (
+                propertySymbol.Type,
+                propertySymbol.ReturnsByRef || propertySymbol.ReturnsByRefReadonly
+                    ? RefKind.RefReadOnly
+                    : RefKind.None),
+            _ => (null, RefKind.None),
         };
         if (returnType == null) {
           continue;
@@ -127,7 +135,8 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
             "_",
             context.SemanticModel,
             syntax,
-            unusedAdapters);
+            unusedAdapters,
+            returnRefKind);
         if (conversion.HasError) {
           Rules.ReportDiagnostic(
               context,

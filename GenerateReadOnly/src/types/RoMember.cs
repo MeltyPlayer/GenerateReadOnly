@@ -168,12 +168,14 @@ internal interface IRoMember {
 
 internal interface IRoMethod : IRoMember {
   IRoTypeSymbol ReturnType { get; }
+  RefKind ReturnRefKind { get; }
   IReadOnlyList<RoParameterInfo> Parameters { get; }
   IReadOnlyList<ITypeParameterSymbol> TypeParameters { get; }
 }
 
 internal interface IRoProperty : IRoMember {
   IRoTypeSymbol Type { get; }
+  RefKind ReturnRefKind { get; }
   bool HasGetter { get; }
   bool HasSetter { get; }
 }
@@ -190,12 +192,14 @@ internal sealed class RoMethod(
     IReadOnlyList<ITypeParameterSymbol> typeParameters,
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
-    bool requiresNewModifier) : IRoMethod {
+    bool requiresNewModifier,
+    RefKind returnRefKind = RefKind.None) : IRoMethod {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
   public IRoTypeSymbol ReturnType => this.ReturnTypeInfo;
   public RoTypeSymbol ReturnTypeInfo { get; } = returnType;
+  public RefKind ReturnRefKind { get; } = returnRefKind;
   public IReadOnlyList<RoParameterInfo> Parameters { get; } = parameters;
   public IReadOnlyList<ITypeParameterSymbol> TypeParameters { get; }
     = typeParameters;
@@ -214,12 +218,14 @@ internal sealed class RoProperty(
     bool hasSetter,
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
-    bool requiresNewModifier) : IRoProperty {
+    bool requiresNewModifier,
+    RefKind returnRefKind = RefKind.None) : IRoProperty {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
   public IRoTypeSymbol Type => this.TypeInfo;
   public RoTypeSymbol TypeInfo { get; } = type;
+  public RefKind ReturnRefKind { get; } = returnRefKind;
   public bool HasGetter { get; } = hasGetter;
   public bool HasSetter { get; } = hasSetter;
   public bool IsConstMember { get; } = isConstMember;
@@ -238,12 +244,14 @@ internal sealed class RoIndexer(
     bool hasSetter,
     bool isConstMember,
     bool isReadOnlyInterfaceMember,
-    bool requiresNewModifier) : IRoIndexer {
+    bool requiresNewModifier,
+    RefKind returnRefKind = RefKind.None) : IRoIndexer {
   public string Name => underlyingSymbol.Name;
   public ISymbol UnderlyingSymbol => underlyingSymbol;
   public INamedTypeSymbol DeclaringContainer { get; } = declaringContainer;
   public IRoTypeSymbol Type => this.TypeInfo;
   public RoTypeSymbol TypeInfo { get; } = type;
+  public RefKind ReturnRefKind { get; } = returnRefKind;
   public IReadOnlyList<RoParameterInfo> Parameters { get; } = parameters;
   public bool HasGetter { get; } = hasGetter;
   public bool HasSetter { get; } = hasSetter;

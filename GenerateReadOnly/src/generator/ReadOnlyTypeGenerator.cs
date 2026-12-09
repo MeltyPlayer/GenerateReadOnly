@@ -233,6 +233,7 @@ public class ReadOnlyTypeGenerator
 
     switch (member) {
       case RoProperty prop: {
+        WriteReturnRefKind_(sw, prop.ReturnRefKind);
         sw.Write(FormatRoType_(typeSymbol, prop.TypeInfo, semanticModel, syntax))
           .Write(" ")
           .Write(prop.Name.EscapeKeyword())
@@ -240,6 +241,7 @@ public class ReadOnlyTypeGenerator
         break;
       }
       case RoIndexer indexer: {
+        WriteReturnRefKind_(sw, indexer.ReturnRefKind);
         sw.Write(FormatRoType_(typeSymbol, indexer.TypeInfo, semanticModel, syntax))
           .Write(" ");
         WriteIndexerSignature_(
@@ -252,6 +254,7 @@ public class ReadOnlyTypeGenerator
         break;
       }
       case RoMethod method: {
+        WriteReturnRefKind_(sw, method.ReturnRefKind);
         sw.Write(FormatRoType_(
                      typeSymbol,
                      method.ReturnTypeInfo,
@@ -291,6 +294,7 @@ public class ReadOnlyTypeGenerator
 
     switch (member) {
       case RoProperty prop: {
+        WriteReturnRefKind_(sw, prop.ReturnRefKind);
         sw.Write(FormatRoType_(typeSymbol, prop.TypeInfo, semanticModel, syntax))
           .Write(" ")
           .Write(prop.Name.EscapeKeyword())
@@ -298,6 +302,7 @@ public class ReadOnlyTypeGenerator
         break;
       }
       case RoIndexer indexer: {
+        WriteReturnRefKind_(sw, indexer.ReturnRefKind);
         sw.Write(FormatRoType_(typeSymbol, indexer.TypeInfo, semanticModel, syntax))
           .Write(" ");
         WriteIndexerSignature_(
@@ -310,6 +315,7 @@ public class ReadOnlyTypeGenerator
         break;
       }
       case RoMethod method: {
+        WriteReturnRefKind_(sw, method.ReturnRefKind);
         sw.Write(FormatRoType_(
                      typeSymbol,
                      method.ReturnTypeInfo,
@@ -334,6 +340,14 @@ public class ReadOnlyTypeGenerator
     }
   }
 
+  private static void WriteReturnRefKind_(ISourceWriter sw, RefKind refKind) {
+    if (refKind == RefKind.RefReadOnly) {
+      sw.Write("ref readonly ");
+    } else if (refKind == RefKind.Ref) {
+      sw.Write("ref ");
+    }
+  }
+
   private static void WriteExplicitImplementation_(
       ISourceWriter sw,
       INamedTypeSymbol typeSymbol,
@@ -348,6 +362,7 @@ public class ReadOnlyTypeGenerator
     switch (ifaceMember) {
       case RoProperty ifaceProp: {
         var targetProp = (RoProperty) targetMember;
+        WriteReturnRefKind_(sw, ifaceProp.ReturnRefKind);
         sw.Write(FormatRoType_(
                      typeSymbol,
                      ifaceProp.TypeInfo,
@@ -366,8 +381,11 @@ public class ReadOnlyTypeGenerator
                 targetName,
                 semanticModel,
                 syntax,
-                requiredAdapters)
-            : targetName;
+                requiredAdapters,
+                ifaceProp.ReturnRefKind)
+            : (ifaceProp.ReturnRefKind != RefKind.None
+                ? $"ref {targetName}"
+                : targetName);
 
         if (!ifaceProp.HasSetter) {
           sw.Write(" => ")
@@ -395,6 +413,7 @@ public class ReadOnlyTypeGenerator
       }
       case RoIndexer ifaceIndexer: {
         var targetIndexer = (RoIndexer) targetMember;
+        WriteReturnRefKind_(sw, ifaceIndexer.ReturnRefKind);
         sw.Write(FormatRoType_(
                      typeSymbol,
                      ifaceIndexer.TypeInfo,
@@ -425,8 +444,11 @@ public class ReadOnlyTypeGenerator
                 indexerAccess,
                 semanticModel,
                 syntax,
-                requiredAdapters)
-            : indexerAccess;
+                requiredAdapters,
+                ifaceIndexer.ReturnRefKind)
+            : (ifaceIndexer.ReturnRefKind != RefKind.None
+                ? $"ref {indexerAccess}"
+                : indexerAccess);
 
         if (!ifaceIndexer.HasSetter) {
           sw.Write(" => ")
@@ -455,6 +477,7 @@ public class ReadOnlyTypeGenerator
       case RoMethod ifaceMethod: {
         var targetMethod = (RoMethod) targetMember;
         var accessName = ifaceMethod.Name.EscapeKeyword();
+        WriteReturnRefKind_(sw, ifaceMethod.ReturnRefKind);
         sw.Write(FormatRoType_(
                      typeSymbol,
                      ifaceMethod.ReturnTypeInfo,
@@ -487,8 +510,11 @@ public class ReadOnlyTypeGenerator
                 callExpr,
                 semanticModel,
                 syntax,
-                requiredAdapters)
-            : callExpr;
+                requiredAdapters,
+                ifaceMethod.ReturnRefKind)
+            : (ifaceMethod.ReturnRefKind != RefKind.None
+                ? $"ref {callExpr}"
+                : callExpr);
 
         sw.Write(" => ")
           .Write(returnExpr)
@@ -504,7 +530,8 @@ public class ReadOnlyTypeGenerator
       string expression,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      ISet<RoAdapterKind> requiredAdapters) {
+      ISet<RoAdapterKind> requiredAdapters,
+      RefKind returnRefKind = RefKind.None) {
     var result = ReadOnlyConversionBuilder.BuildConversion(
         typeSymbol,
         typeInfo.SymbolForAttributeChecks,
@@ -512,7 +539,8 @@ public class ReadOnlyTypeGenerator
         expression,
         semanticModel,
         syntax,
-        requiredAdapters);
+        requiredAdapters,
+        returnRefKind);
     if (!result.HasError) {
       return result.Expression;
     }
@@ -569,6 +597,10 @@ public class ReadOnlyTypeGenerator
       }
 
       var parameter = parameters[i];
+      if (parameter.IsParams) {
+        sw.Write("params ");
+      }
+
       sw.Write(FormatRoType_(
                    typeSymbol,
                    parameter.Type,

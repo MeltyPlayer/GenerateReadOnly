@@ -68,6 +68,7 @@ public static class TypeInfoParser {
     if (typeSymbol.IsClass() ||
         typeSymbol.IsInterface() ||
         typeSymbol.IsStruct() ||
+        typeSymbol.TypeKind == TypeKind.Dynamic ||
         typeSymbol is IErrorTypeSymbol) {
       return ParseStatus.SUCCESS;
     }

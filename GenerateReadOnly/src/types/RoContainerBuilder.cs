@@ -752,6 +752,10 @@ internal sealed class RoContainerBuilder(
                         isReadOnlyInterface,
                         isConstMember: isReadOnlyInterface))
             .ToArray();
+        var refKind = GetReturnRefKind_(
+            indexer.ReturnsByRef,
+            indexer.ReturnsByRefReadonly,
+            isReadOnlyInterface);
         return new RoIndexer(
             indexer,
             declaringContainer,
@@ -761,9 +765,14 @@ internal sealed class RoContainerBuilder(
             !isReadOnlyInterface && indexer.SetMethod != null,
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNew);
+            requiresNew,
+            refKind);
       }
       case IPropertySymbol property: {
+        var refKind = GetReturnRefKind_(
+            property.ReturnsByRef,
+            property.ReturnsByRefReadonly,
+            isReadOnlyInterface);
         return new RoProperty(
             property,
             declaringContainer,
@@ -772,7 +781,8 @@ internal sealed class RoContainerBuilder(
             !isReadOnlyInterface && property.SetMethod != null,
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNew);
+            requiresNew,
+            refKind);
       }
       case IMethodSymbol method: {
         var origParams = method.OriginalDefinition.Parameters;
@@ -784,6 +794,10 @@ internal sealed class RoContainerBuilder(
                         isReadOnlyInterface,
                         isConstMember: isReadOnlyInterface))
             .ToArray();
+        var refKind = GetReturnRefKind_(
+            method.ReturnsByRef,
+            method.ReturnsByRefReadonly,
+            isReadOnlyInterface);
         return new RoMethod(
             method,
             declaringContainer,
@@ -792,11 +806,27 @@ internal sealed class RoContainerBuilder(
             method.TypeParameters,
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNew);
+            requiresNew,
+            refKind);
       }
       default:
         throw new ArgumentOutOfRangeException(nameof(symbol));
     }
+  }
+
+  private static RefKind GetReturnRefKind_(
+      bool returnsByRef,
+      bool returnsByRefReadonly,
+      bool isReadOnlyInterface) {
+    if (returnsByRefReadonly || (isReadOnlyInterface && returnsByRef)) {
+      return RefKind.RefReadOnly;
+    }
+
+    if (returnsByRef) {
+      return RefKind.Ref;
+    }
+
+    return RefKind.None;
   }
 
   private static RoParameterInfo CreateParameterInfo_(
@@ -847,7 +877,8 @@ internal sealed class RoContainerBuilder(
             !isReadOnlyInterface && (forceSetter || indexer.HasSetter),
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNewModifier: true);
+            requiresNewModifier: true,
+            indexer.ReturnRefKind);
       case RoProperty prop:
         return new RoProperty(
             (IPropertySymbol) prop.UnderlyingSymbol,
@@ -860,7 +891,8 @@ internal sealed class RoContainerBuilder(
             !isReadOnlyInterface && (forceSetter || prop.HasSetter),
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNewModifier: true);
+            requiresNewModifier: true,
+            prop.ReturnRefKind);
       case RoMethod method:
         return new RoMethod(
             (IMethodSymbol) method.UnderlyingSymbol,
@@ -873,7 +905,8 @@ internal sealed class RoContainerBuilder(
             method.TypeParameters,
             isReadOnlyInterface,
             isReadOnlyInterface,
-            requiresNewModifier: true);
+            requiresNewModifier: true,
+            method.ReturnRefKind);
       default:
         throw new ArgumentOutOfRangeException(nameof(template));
     }

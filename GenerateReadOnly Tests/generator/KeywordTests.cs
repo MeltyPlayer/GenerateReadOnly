@@ -37,4 +37,37 @@ internal class KeywordTests {
 
         """);
   }
+
+  [Test]
+  public void TestExtendedKeywordsAndTupleNames() {
+    ReadOnlyGeneratorTestUtil.AssertGenerated(
+        """
+        using readOnly;
+
+        namespace @namespace;
+
+        [GenerateReadOnly]
+        public partial interface IHolder {
+          (int @int, bool @switch) Pair { get; set; }
+          [Const]
+          void DoWork(string @readonly, int @override);
+        }
+        """,
+        """
+        #nullable enable
+
+        namespace @namespace;
+
+        public partial interface IHolder : IReadOnlyHolder {
+          void IReadOnlyHolder.DoWork(string @readonly, int @override) => DoWork(@readonly, @override);
+          (int @int, bool @switch) IReadOnlyHolder.Pair => Pair;
+        }
+
+        public partial interface IReadOnlyHolder {
+          public void DoWork(string @readonly, int @override);
+          public (int @int, bool @switch) Pair { get; }
+        }
+
+        """);
+  }
 }

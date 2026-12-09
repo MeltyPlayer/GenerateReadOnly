@@ -361,4 +361,125 @@ internal class MemberTests {
 
         """);
   }
+
+  [Test]
+  public void TestMultiDimensionalArrayAndSpecialTypes() {
+    ReadOnlyGeneratorTestUtil.AssertGenerated(
+        """
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IWrapper {
+          int[,] Matrix { get; }
+          decimal Money { get; }
+          object Any { get; }
+          nint Native { get; }
+          nuint UNative { get; }
+          dynamic Dyn { get; }
+        }
+        """,
+        """
+        #nullable enable
+
+        namespace foo.bar;
+
+        public partial interface IWrapper : IReadOnlyWrapper {
+          object IReadOnlyWrapper.Any => Any;
+          dynamic IReadOnlyWrapper.Dyn => Dyn;
+          int[,] IReadOnlyWrapper.Matrix => Matrix;
+          decimal IReadOnlyWrapper.Money => Money;
+          nint IReadOnlyWrapper.Native => Native;
+          nuint IReadOnlyWrapper.UNative => UNative;
+        }
+
+        public partial interface IReadOnlyWrapper {
+          public object Any { get; }
+          public dynamic Dyn { get; }
+          public int[,] Matrix { get; }
+          public decimal Money { get; }
+          public nint Native { get; }
+          public nuint UNative { get; }
+        }
+
+        """);
+  }
+
+  [Test]
+  public void TestParamsIndexerAndRefReadOnlyReturn() {
+    ReadOnlyGeneratorTestUtil.AssertGenerated(
+        """
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial class Wrapper {
+          private int value_ = 5;
+          public int this[params int[] indices] => indices.Length;
+          [Const]
+          public ref int GetRef() => ref this.value_;
+          public ref readonly int RefProp => ref this.value_;
+        }
+        """,
+        """
+        #nullable enable
+
+        namespace foo.bar;
+
+        public partial class Wrapper : IReadOnlyWrapper {
+          ref readonly int IReadOnlyWrapper.GetRef() => ref GetRef();
+          ref readonly int IReadOnlyWrapper.RefProp => ref RefProp;
+          int IReadOnlyWrapper.this[params int[] indices] => this[indices];
+        }
+
+        public partial interface IReadOnlyWrapper {
+          public ref readonly int GetRef();
+          public ref readonly int RefProp { get; }
+          public int this[params int[] indices] { get; }
+        }
+
+        """);
+  }
+
+  [Test]
+  public void TestGenericDeclaringOuterTypeAndShadowedNamespace() {
+    ReadOnlyGeneratorTestUtil.AssertGenerated(
+        """
+        using readOnly;
+
+        namespace other {
+          public class Target;
+        }
+
+        namespace app.other {
+          public partial class Outer<T> {
+            public class Inner;
+          }
+
+          [GenerateReadOnly]
+          public partial interface IWrapper {
+            Outer<int>.Inner Nested { get; }
+            global::other.Target Shadowed { get; }
+          }
+        }
+        """,
+        """
+        #nullable enable
+
+        namespace app.other;
+
+        public partial interface IWrapper : IReadOnlyWrapper {
+          Outer<int>.Inner IReadOnlyWrapper.Nested => Nested;
+          global::other.Target IReadOnlyWrapper.Shadowed => Shadowed;
+        }
+
+        public partial interface IReadOnlyWrapper {
+          public Outer<int>.Inner Nested { get; }
+          public global::other.Target Shadowed { get; }
+        }
+
+        """);
+  }
 }

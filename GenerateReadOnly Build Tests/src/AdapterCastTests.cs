@@ -38,6 +38,18 @@ public partial class AdapterHost {
 
   public List<Dictionary<string, IValueType>> NestedDictList { get; set; } = [];
 
+  public HashSet<int> IntSet { get; set; } = [];
+
+  public HashSet<IValueType> ValueSet { get; set; } = [];
+
+  public int[,] Matrix { get; set; } = new int[2, 2];
+
+  private int refTarget_ = 7;
+  [Const]
+  public ref int GetRef() => ref this.refTarget_;
+
+  public int this[params int[] indices] => indices.Length;
+
   [Const]
   public (IValueType, int) MakePair(IValueType item, int count) => (item, count);
 }
@@ -139,6 +151,23 @@ public class AdapterCastTests {
     Assert.AreEqual(42, intVal);
 
     Assert.AreSame(v2, ro.NestedDictList[0]["b"]);
+  }
+
+  [Test]
+  public void TestSetsMatrixParamsIndexerAndRefReadOnlyCompileAndRun() {
+    var val = new ValueType { Value = "set-item" };
+    var host = new AdapterHost {
+        IntSet = [1, 2],
+        ValueSet = [val],
+        Matrix = new[,] { { 3, 4 }, { 5, 6 } },
+    };
+    IReadOnlyAdapterHost ro = host;
+
+    Assert.IsTrue(ro.IntSet.Contains(2));
+    Assert.IsTrue(ro.ValueSet.Contains(val));
+    Assert.AreEqual(5, ro.Matrix[1, 0]);
+    Assert.AreEqual(7, ro.GetRef());
+    Assert.AreEqual(3, ro[10, 20, 30]);
   }
 }
 

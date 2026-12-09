@@ -21,8 +21,12 @@ public static class NamespaceExtensions {
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
   internal static bool IsInNamespace(this ISymbol symbol,
-                                     string fullNamespacePath) {
-    var fullNamespacePathLength = fullNamespacePath.Length;
+                                     string? fullNamespacePath) {
+    if (string.IsNullOrEmpty(fullNamespacePath)) {
+      return symbol.ContainingNamespace.IsGlobalNamespace;
+    }
+
+    var fullNamespacePathLength = fullNamespacePath!.Length;
 
     var currentNamespace = symbol.ContainingNamespace;
     var currentNamespaceName = currentNamespace.Name;

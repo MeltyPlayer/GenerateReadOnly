@@ -157,5 +157,52 @@ internal class ConversionTests {
         """,
         Rules.UnsafeReadOnlyCast);
   }
+
+  [Test]
+  public void TestReportsDiagnosticOnceForInheritedUnsafeMemberFromPlainBase() {
+    ReadOnlyGeneratorTestUtil.AssertDiagnostics(
+        """
+        using readOnly;
+        using readOnly.generator;
+        using System;
+
+        namespace foo.bar;
+
+        public class PlainBase {
+          public Memory<IValue> BaseMem { get; }
+        }
+
+        [GenerateReadOnly]
+        public partial class Derived : PlainBase;
+
+        public partial class Derived {
+          public int Ok => 1;
+        }
+        """,
+        Rules.UnsafeReadOnlyCast);
+  }
+
+  [Test]
+  public void TestCompilesNestedSetConversionsInsideNullableTupleAndArray() {
+    ReadOnlyGeneratorTestUtil.AssertCompilesWithGenerated(
+        """
+        using readOnly;
+        using System.Collections.Generic;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial class Item {
+          public int Id { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial class SetHost {
+          public ISet<Item>? NullableSet { get; set; }
+          public (string Name, ISet<Item> Items) NamedTuple { get; set; }
+          public ISet<Item>[] ArrayOfSets { get; set; } = [];
+        }
+        """);
+  }
 }
 

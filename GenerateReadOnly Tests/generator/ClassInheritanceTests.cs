@@ -72,7 +72,8 @@ internal class ClassInheritanceTests {
             _ = baseRo.ShadowedMethod();
           }
         }
-        """);
+        """,
+        allowWarnings: false);
   }
 
   [Test]

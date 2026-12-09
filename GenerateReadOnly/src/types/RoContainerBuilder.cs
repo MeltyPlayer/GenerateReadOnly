@@ -79,7 +79,7 @@ internal sealed class RoContainerBuilder {
       }
     }
 
-    var declaredMembers = GetDeclaredInstanceMembers_(typeSymbol).ToArray();
+    var declaredMembers = GetDeclaredInstanceMembers(typeSymbol).ToArray();
 
     // 1. Build ReadOnlyContainer (IReadOnlySelf)
     var isExternallyVisible = typeSymbol.IsExternallyVisible();
@@ -94,14 +94,31 @@ internal sealed class RoContainerBuilder {
       }
     }
 
+    var readOnlyInheritedMembers =
+        CollectTransitiveMembers_(readOnlyParentContainers, includeMutable: false)
+            .ToArray();
+    var roInheritedSignatureSet = new HashSet<RoMemberSignature>(
+        readOnlyInheritedMembers.Select(m => m.Signature));
+
     var readOnlyExplicitMembers =
         declaredMembers
             .WhereApplicableForConst(typeSymbol)
-            .Select(m => CreateRoMember_(m, typeSymbol, isReadOnlyInterface: true, requiresNew: false))
-            .ToArray();
+            .Select(m => {
+              var roMember = CreateRoMember_(
+                  m,
+                  typeSymbol,
+                  isReadOnlyInterface: true,
+                  requiresNew: false);
+              if (!roInheritedSignatureSet.Contains(roMember.Signature)) {
+                return roMember;
+              }
 
-    var readOnlyInheritedMembers =
-        CollectTransitiveMembers_(readOnlyParentContainers, includeMutable: false)
+              return CreateRoMember_(
+                  m,
+                  typeSymbol,
+                  isReadOnlyInterface: true,
+                  requiresNew: true);
+            })
             .ToArray();
 
     var readOnlyGeneratedMembers = new List<IRoMember>();
@@ -342,7 +359,7 @@ internal sealed class RoContainerBuilder {
            [],
            []);
 
-  private static IEnumerable<ISymbol> GetDeclaredInstanceMembers_(
+  internal static IEnumerable<ISymbol> GetDeclaredInstanceMembers(
       INamedTypeSymbol typeSymbol) {
     // For interfaces/structs/classes: get members declared on this type,
     // plus any non-[GenerateReadOnly] base class members (excluding overridden

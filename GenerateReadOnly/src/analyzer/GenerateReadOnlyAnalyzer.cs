@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 using readOnly.generator;
+using readOnly.types;
 using readOnly.util.symbols;
 using readOnly.util.syntax;
 
@@ -84,10 +85,12 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
       }
 
       if (symbol.IsStatic || symbol.IsRefLikeType) {
-        Rules.ReportDiagnostic(
-            context,
-            symbol,
-            Rules.UnsupportedTargetType);
+        if (IsCanonicalDeclaration_(symbol, syntax, context.CancellationToken)) {
+          Rules.ReportDiagnostic(
+              context,
+              symbol,
+              Rules.UnsupportedTargetType);
+        }
         return;
       }
 
@@ -96,6 +99,10 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
             context,
             symbol,
             Rules.TypeMustBePartial);
+        return;
+      }
+
+      if (!IsCanonicalDeclaration_(symbol, syntax, context.CancellationToken)) {
         return;
       }
 
@@ -147,8 +154,9 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
         }
       }
 
-      foreach (var member in symbol.ParseMembersDeclaredOnly()
-                                   .WhereApplicableForConst(symbol)) {
+      foreach (var member in RoContainerBuilder
+                                 .GetDeclaredInstanceMembers(symbol)
+                                 .WhereApplicableForConst(symbol)) {
         var (returnType, returnRefKind) = member switch {
             IMethodSymbol methodSymbol => (
                 methodSymbol.ReturnType,
@@ -176,9 +184,14 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
             unusedAdapters,
             returnRefKind);
         if (conversion.HasError) {
+          var reportTarget =
+              SymbolEqualityComparer.Default.Equals(member.ContainingType, symbol) &&
+              member.Locations.Any(l => l.IsInSource)
+                  ? member
+                  : (ISymbol) symbol;
           Rules.ReportDiagnostic(
               context,
-              member,
+              reportTarget,
               Rules.UnsafeReadOnlyCast,
               member.Name,
               conversion.SourceTypeName ?? returnType.ToDisplayString(),
@@ -225,6 +238,20 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
           methodSymbol.Name,
           "it is not accessible enough to be exposed on the generated read-only interface.");
     }
+  }
+
+  private static bool IsCanonicalDeclaration_(
+      INamedTypeSymbol symbol,
+      TypeDeclarationSyntax syntax,
+      System.Threading.CancellationToken cancellationToken) {
+    var canonical = symbol.DeclaringSyntaxReferences
+        .Select(r => r.GetSyntax(cancellationToken) as TypeDeclarationSyntax)
+        .Where(s => s is not null)
+        .OrderBy(s => s!.SyntaxTree.FilePath, StringComparer.Ordinal)
+        .ThenBy(s => s!.SpanStart)
+        .FirstOrDefault();
+
+    return canonical == null || ReferenceEquals(canonical, syntax);
   }
 
   private static void CheckReadOnlyInterfaceNameCollision_(

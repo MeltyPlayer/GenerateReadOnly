@@ -95,7 +95,10 @@ internal static class ReadOnlyConversionBuilder {
     if (typeSymbol.IsType(typeof(Nullable<>))) {
       var namedNullable = (INamedTypeSymbol) typeSymbol;
       var innerType = namedNullable.TypeArguments[0];
-      if (!TypeChangesUnderReadOnly_(innerType, namedNullable.TypeParameters[0])) {
+      if (!TypeChangesUnderReadOnly_(
+              innerType,
+              namedNullable.TypeParameters[0],
+              semanticModel.Compilation)) {
         return new RoConversionResult(expression, false);
       }
 
@@ -137,18 +140,21 @@ internal static class ReadOnlyConversionBuilder {
         typeSymbol is not ITypeParameterSymbol) {
       var nonNullable =
           typeSymbol.WithNullableAnnotation(NullableAnnotation.None);
-      if (!TypeChangesUnderReadOnly_(nonNullable, null)) {
+      if (!TypeChangesUnderReadOnly_(nonNullable, null, semanticModel.Compilation)) {
         return new RoConversionResult(expression, false);
       }
 
       // If non-nullable conversion uses an implicit conversion (like Foo? -> IReadOnlyFoo?),
       // the nullable reference type converts implicitly too.
-      if (IsImplicitlyConvertibleToReadOnly_(nonNullable, null)) {
+      if (IsImplicitlyConvertibleToReadOnly_(
+              nonNullable,
+              null,
+              semanticModel.Compilation)) {
         return new RoConversionResult(expression, false);
       }
 
       // If it can use a direct covariant cast, preserve nullable annotation.
-      if (CanCovariantlyCast_(nonNullable, null)) {
+      if (CanCovariantlyCast_(nonNullable, null, semanticModel.Compilation)) {
         var targetNullableType = sourceContainerSymbol
             .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
                 typeSymbol,
@@ -190,7 +196,10 @@ internal static class ReadOnlyConversionBuilder {
     // 3. ValueTuple
     if (typeSymbol.IsTuple(out var tupleElements)) {
       var elements = tupleElements.ToArray();
-      if (!elements.Any(e => TypeChangesUnderReadOnly_(e.Type, null))) {
+      if (!elements.Any(e => TypeChangesUnderReadOnly_(
+              e.Type,
+              null,
+              semanticModel.Compilation))) {
         return new RoConversionResult(expression, false);
       }
 
@@ -221,7 +230,10 @@ internal static class ReadOnlyConversionBuilder {
 
         // Ensure explicit target type on each element so `var` tuple inference
         // matches the exact target tuple element type.
-        if (TypeChangesUnderReadOnly_(elemType, null) &&
+        if (TypeChangesUnderReadOnly_(
+                elemType,
+                null,
+                semanticModel.Compilation) &&
             elemConversion.Expression == itemAccess) {
           var elemTargetType = sourceContainerSymbol
               .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(
@@ -242,11 +254,12 @@ internal static class ReadOnlyConversionBuilder {
     // 4. Arrays
     if (typeSymbol is IArrayTypeSymbol arraySymbol) {
       var elemType = arraySymbol.ElementType;
-      if (!TypeChangesUnderReadOnly_(elemType, null)) {
+      if (!TypeChangesUnderReadOnly_(elemType, null, semanticModel.Compilation)) {
         return new RoConversionResult(expression, false);
       }
 
-      if (elemType.IsReferenceType && CanCovariantlyCastOrImplicit_(elemType)) {
+      if (elemType.IsReferenceType &&
+          CanCovariantlyCastOrImplicit_(elemType, semanticModel.Compilation)) {
         // Reference-type array covariance is implicit in C# (e.g. Foo[] -> IReadOnlyFoo[]).
         return new RoConversionResult(expression, false);
       }
@@ -305,7 +318,10 @@ internal static class ReadOnlyConversionBuilder {
     // 5. Span<T> / Memory<T>
     if (typeSymbol.IsType(typeof(Memory<>)) || typeSymbol.IsType(typeof(Span<>))) {
       var named = (INamedTypeSymbol) typeSymbol;
-      if (TypeChangesUnderReadOnly_(named.TypeArguments[0], null)) {
+      if (TypeChangesUnderReadOnly_(
+              named.TypeArguments[0],
+              null,
+              semanticModel.Compilation)) {
         return CreateError_(
             sourceContainerSymbol,
             symbolForAttributeChecks,
@@ -470,7 +486,8 @@ internal static class ReadOnlyConversionBuilder {
       for (var i = 0; i < genericType.TypeArguments.Length; ++i) {
         if (TypeChangesUnderReadOnly_(
                 genericType.TypeArguments[i],
-                genericType.TypeParameters[i])) {
+                genericType.TypeParameters[i],
+                semanticModel.Compilation)) {
           anyArgChanges = true;
           break;
         }
@@ -599,8 +616,14 @@ internal static class ReadOnlyConversionBuilder {
       ref int depth) {
     var keyType = dictType.TypeArguments[0];
     var valType = dictType.TypeArguments[1];
-    var keyChanges = TypeChangesUnderReadOnly_(keyType, null);
-    var valChanges = TypeChangesUnderReadOnly_(valType, null);
+    var keyChanges = TypeChangesUnderReadOnly_(
+        keyType,
+        null,
+        semanticModel.Compilation);
+    var valChanges = TypeChangesUnderReadOnly_(
+        valType,
+        null,
+        semanticModel.Compilation);
 
     if (!keyChanges && !valChanges) {
       if (isReadOnlyInterface) {

@@ -11,6 +11,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using readOnly.types;
 using readOnly.util.generators;
 using readOnly.util.symbols;
+using readOnly.util.syntax;
 using readOnly.util.text;
 
 
@@ -22,7 +23,7 @@ public class ReadOnlyTypeGenerator
   internal override bool FilterNamedTypesBeforeGenerating(
       TypeDeclarationSyntax syntax,
       INamedTypeSymbol symbol)
-    => !symbol.IsStatic && !symbol.IsRefLikeType;
+    => syntax.IsPartial() && !symbol.IsStatic && !symbol.IsRefLikeType;
 
   internal override IEnumerable<(string fileName, string source)>
       GenerateSourcesForNamedType(INamedTypeSymbol symbol,

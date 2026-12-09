@@ -304,10 +304,15 @@ internal static class ReadOnlyTypeGeneratorUtil {
       return "";
     }
 
-    var allParentTypes
-        = symbol.GetBaseTypes().Concat(symbol.AllInterfaces).ToArray();
+    var allParentTypes =
+        types.RoContainerBuilder
+             .GetDirectBaseTypeAndInterfaces(symbol)
+             .Where(i => i.HasAttribute<GenerateReadOnlyAttribute>() ||
+                         types.RoContainerBuilder.IsTypeAlreadyConst(i))
+             .ToArray();
 
     var set = new TypeParameterSymbolVarianceSet(
+        symbol,
         typeParameters,
         allParentTypes,
         constMembers);

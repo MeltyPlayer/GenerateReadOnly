@@ -38,7 +38,9 @@ internal static class ReadOnlyGeneratorTestUtil {
                            symbolAndSyntax.declarationSyntax)
                        .ReplaceLineEndings());
 
-    CollectionAssert.AreEqual(expected, actual);
+    CollectionAssert.AreEqual(
+        expected.Select(e => e.ReplaceLineEndings()),
+        actual);
   }
 
   public static void AssertDiagnostics(

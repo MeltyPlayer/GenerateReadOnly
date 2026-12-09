@@ -49,7 +49,7 @@ public static class NamedTypeSymbolUtil {
       INamedTypeSymbol namedTypeSymbol,
       string? replacementName = null)
     => sb.AppendSymbolQualifiers(namedTypeSymbol)
-         .Append(" ")
+         .Append(' ')
          .Append(replacementName ?? namedTypeSymbol.Name.EscapeKeyword())
          .AppendGenericParametersWithVariance(namedTypeSymbol);
 
@@ -101,7 +101,7 @@ public static class NamedTypeSymbolUtil {
       return sb;
     }
 
-    sb.Append("<");
+    sb.Append('<');
     for (var i = 0; i < typeParameters.Length; ++i) {
       if (i > 0) {
         sb.Append(", ");
@@ -112,11 +112,12 @@ public static class NamedTypeSymbolUtil {
             VarianceKind.In   => "in ",
             VarianceKind.Out  => "out ",
             VarianceKind.None => "",
+            _                 => "",
         })
         .Append(typeParameter.Name.EscapeKeyword());
     }
 
-    sb.Append(">");
+    sb.Append('>');
     return sb;
   }
 }

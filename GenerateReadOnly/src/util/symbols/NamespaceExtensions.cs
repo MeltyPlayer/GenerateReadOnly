@@ -103,7 +103,7 @@ public static class NamespaceExtensions {
   private static IEnumerable<string> GetContainingNamespacesReversed_(
       this ISymbol symbol) {
     var namespaceSymbol = symbol.ContainingNamespace;
-    while (!namespaceSymbol?.IsGlobalNamespace ?? true) {
+    while (namespaceSymbol is { IsGlobalNamespace: false }) {
       if (namespaceSymbol.Name.Length > 0) {
         yield return namespaceSymbol.Name.EscapeKeyword();
       }

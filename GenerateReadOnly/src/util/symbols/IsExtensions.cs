@@ -72,7 +72,7 @@ public static class IsExtensions {
       return true;
     }
 
-    typeParamsAndArgs = default;
+    typeParamsAndArgs = default!;
     return false;
   }
 
@@ -95,7 +95,7 @@ public static class IsExtensions {
       this ISymbol symbol,
       out ITypeParameterSymbol typeParameterSymbol) {
     if (symbol is not ITypeParameterSymbol tps) {
-      typeParameterSymbol = default;
+      typeParameterSymbol = default!;
       return false;
     }
 
@@ -106,9 +106,9 @@ public static class IsExtensions {
   public static bool IsArray(this ISymbol symbol,
                              out ITypeSymbol elementType) {
     var arrayTypeSymbol = symbol as IArrayTypeSymbol;
-    elementType = arrayTypeSymbol != null
+    elementType = (arrayTypeSymbol != null
         ? arrayTypeSymbol.ElementType
-        : default;
+        : default)!;
     return arrayTypeSymbol != null;
   }
 
@@ -119,7 +119,7 @@ public static class IsExtensions {
       return true;
     }
 
-    tupleParameters = default;
+    tupleParameters = default!;
     return false;
   }
 
@@ -145,7 +145,7 @@ public static class IsExtensions {
       return true;
     }
 
-    elementType = default;
+    elementType = default!;
     return false;
   }
 }

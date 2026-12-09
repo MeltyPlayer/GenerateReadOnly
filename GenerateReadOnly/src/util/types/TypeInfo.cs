@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 
 using Microsoft.CodeAnalysis;
@@ -12,6 +13,7 @@ using readOnly.util.symbols;
 namespace readOnly.util.types;
 
 public static class TypeInfoParser {
+  [SuppressMessage("Naming", "CA1707:Identifiers should not contain underscores")]
   public enum ParseStatus {
     SUCCESS,
     NOT_A_FIELD_OR_PROPERTY_OR_METHOD,
@@ -93,7 +95,7 @@ public static class TypeInfoParser {
         return true;
       }
       default: {
-        memberTypeSymbol = default;
+        memberTypeSymbol = default!;
         return false;
       }
     }

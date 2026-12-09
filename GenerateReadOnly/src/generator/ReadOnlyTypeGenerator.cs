@@ -47,7 +47,7 @@ public class ReadOnlyTypeGenerator
       .WriteNamespaceAndParentTypeBlocks(
           typeSymbol,
           () => {
-            var builder = new RoContainerBuilder(semanticModel, syntax);
+            var builder = new RoContainerBuilder();
             var model = builder.Build(typeSymbol);
             var myReadOnlyInterfaceName = typeSymbol.GetConstInterfaceName();
 
@@ -218,7 +218,7 @@ public class ReadOnlyTypeGenerator
             type.SymbolForAttributeChecks);
 
   private static void WriteSynthesizedDisambiguator_(
-      ISourceWriter sw,
+      SourceWriter sw,
       INamedTypeSymbol typeSymbol,
       IRoMember member,
       SemanticModel semanticModel,
@@ -281,7 +281,7 @@ public class ReadOnlyTypeGenerator
   }
 
   private static void WriteInterfaceMemberDeclaration_(
-      ISourceWriter sw,
+      SourceWriter sw,
       INamedTypeSymbol typeSymbol,
       IRoMember member,
       SemanticModel semanticModel,
@@ -341,7 +341,7 @@ public class ReadOnlyTypeGenerator
     }
   }
 
-  private static void WriteReturnRefKind_(ISourceWriter sw, RefKind refKind) {
+  private static void WriteReturnRefKind_(SourceWriter sw, RefKind refKind) {
     if (refKind == RefKind.RefReadOnly) {
       sw.Write("ref readonly ");
     } else if (refKind == RefKind.Ref) {
@@ -350,7 +350,7 @@ public class ReadOnlyTypeGenerator
   }
 
   private static void WriteExplicitImplementation_(
-      ISourceWriter sw,
+      SourceWriter sw,
       INamedTypeSymbol typeSymbol,
       RoImplementationEntry entry,
       string interfacePrefix,
@@ -576,7 +576,7 @@ public class ReadOnlyTypeGenerator
       } else {
         var refKindString = param.RefKind.GetRefKindString();
         if (refKindString.Length > 0) {
-          sb.Append(refKindString).Append(" ");
+          sb.Append(refKindString).Append(' ');
         }
       }
 
@@ -586,7 +586,7 @@ public class ReadOnlyTypeGenerator
   }
 
   private static void WriteIndexerSignature_(
-      ISourceWriter sw,
+      SourceWriter sw,
       INamedTypeSymbol typeSymbol,
       IReadOnlyList<RoParameterInfo> parameters,
       SemanticModel semanticModel,
@@ -615,7 +615,7 @@ public class ReadOnlyTypeGenerator
   }
 
   private static void WriteMethodSignature_(
-      ISourceWriter sw,
+      SourceWriter sw,
       INamedTypeSymbol typeSymbol,
       RoMethod method,
       bool includeDefaultValues,
@@ -725,11 +725,4 @@ public class ReadOnlyTypeGenerator
         _ when char.IsControl(c) => $"\\u{(int) c:X4}",
         _ => c.ToString(),
     };
-}
-
-internal class GeneratorUtilContext(
-    IReadOnlyDictionary<(string name, int arity), IEnumerable<string>?>
-        knownNamespaces) {
-  public IReadOnlyDictionary<(string name, int arity), IEnumerable<string>?>
-      KnownNamespaces { get; } = knownNamespaces;
 }

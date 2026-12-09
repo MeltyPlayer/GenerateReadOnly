@@ -20,13 +20,13 @@ public sealed class Asserts {
       get {
         List<string> stackTrace = [];
         stackTrace.AddRange(base.StackTrace!.Split(
-                                [Environment.NewLine],
+                                ["\r\n", "\n"],
                                 StringSplitOptions.None));
 
         var assertLine = new Regex("\\s*Asserts\\.");
         stackTrace.RemoveAll(x => assertLine.IsMatch(x));
 
-        return string.Join(Environment.NewLine, stackTrace.ToArray());
+        return string.Join("\n", stackTrace.ToArray());
       }
     }
   }

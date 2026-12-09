@@ -1,5 +1,8 @@
-﻿namespace readOnly.util.types;
+﻿using System.Diagnostics.CodeAnalysis;
 
+namespace readOnly.util.types;
+
+[SuppressMessage("Naming", "CA1720:Identifier contains type name")]
 public enum PrimitiveType {
   UNDEFINED,
 
@@ -9,22 +12,13 @@ public enum PrimitiveType {
   BYTE,
   INT16,
   UINT16,
-  INT24,
-  UINT24,
   INT32,
   UINT32,
   INT64,
   UINT64,
 
-  HALF,
   SINGLE,
   DOUBLE,
-
-  SN8,
-  UN8,
-
-  SN16,
-  UN16,
 
   CHAR,
 

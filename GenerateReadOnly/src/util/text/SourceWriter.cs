@@ -1,8 +1,6 @@
 ﻿using System;
 using System.IO;
 
-using CommunityToolkit.HighPerformance;
-
 
 namespace readOnly.util.text;
 
@@ -35,9 +33,9 @@ public sealed class SourceWriter(TextWriter impl) : ISourceWriter {
         break;
       }
 
-      this.indentLevel_ -= line.Count('}');
+      this.indentLevel_ -= CountChar_(line, '}');
       if (this.indentLevel_ < 0) {
-        throw new Exception("Exited an extra block!");
+        throw new InvalidOperationException("Exited an extra block!");
       }
 
       if (!isLastLine) {
@@ -49,10 +47,20 @@ public sealed class SourceWriter(TextWriter impl) : ISourceWriter {
         impl.Write(line);
       }
 
-      this.indentLevel_ += line.Count('{');
+      this.indentLevel_ += CountChar_(line, '{');
     }
 
     return this;
+  }
+
+  private static int CountChar_(string text, char target) {
+    var count = 0;
+    foreach (var c in text) {
+      if (c == target) {
+        count++;
+      }
+    }
+    return count;
   }
 
   private void TryToPrintIndent_() {

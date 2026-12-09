@@ -15,3 +15,9 @@ using System.Diagnostics.CodeAnalysis;
                     "IDE1006:Naming Styles",
                     Justification = "<Pending>",
                     Scope = "module")]
+[assembly:
+    SuppressMessage("Naming",
+                    "CA1716:Identifiers should not match keywords",
+                    Justification = "Public root namespace readOnly is part of the package API.",
+                    Scope = "namespaceanddescendants",
+                    Target = "~N:readOnly")]

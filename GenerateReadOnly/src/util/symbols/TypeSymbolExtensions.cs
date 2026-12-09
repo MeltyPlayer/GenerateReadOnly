@@ -14,7 +14,7 @@ public static class TypeSymbolExtensions {
       return true;
     }
 
-    elementTypeSymbol = default;
+    elementTypeSymbol = default!;
     return false;
   }
 
@@ -25,8 +25,9 @@ public static class TypeSymbolExtensions {
 
   public static bool IsNullable(this ITypeSymbol typeSymbol,
                                 out ITypeSymbol nullableType) {
-    if (typeSymbol.IsType(typeof(Nullable<>))) {
-      nullableType = (typeSymbol as INamedTypeSymbol).TypeArguments[0];
+    if (typeSymbol.IsType(typeof(Nullable<>)) &&
+        typeSymbol is INamedTypeSymbol namedNullable) {
+      nullableType = namedNullable.TypeArguments[0];
       return true;
     }
 
@@ -36,7 +37,7 @@ public static class TypeSymbolExtensions {
       return true;
     }
 
-    nullableType = default;
+    nullableType = default!;
     return false;
   }
 

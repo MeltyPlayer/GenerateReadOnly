@@ -79,7 +79,6 @@ internal static class ReadOnlyTypeGeneratorUtil {
       IReadOnlyList<ITypeParameterSymbol> typeParameters,
       SemanticModel semanticModel,
       TypeDeclarationSyntax syntax,
-      GeneratorUtilContext? context = null,
       bool convertToReadOnly = true) {
     var sb = new StringBuilder();
 
@@ -89,7 +88,6 @@ internal static class ReadOnlyTypeGeneratorUtil {
             .GetTypeConstraintNames_(typeParameter,
                                      semanticModel,
                                      syntax,
-                                     context,
                                      convertToReadOnly)
             .ToArray();
       if (typeConstraintNames.Length == 0) {
@@ -117,7 +115,6 @@ internal static class ReadOnlyTypeGeneratorUtil {
       ITypeParameterSymbol typeParameter,
       SemanticModel semanticModel,
       TypeDeclarationSyntax sourceDeclarationSyntax,
-      GeneratorUtilContext? context = null,
       bool convertToReadOnly = true) {
     if (typeParameter.HasNotNullConstraint) {
       yield return "notnull";
@@ -155,8 +152,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
               : null,
           r => GetNamespaceOfType(r,
                                   semanticModel,
-                                  sourceDeclarationSyntax,
-                                  context));
+                                  sourceDeclarationSyntax));
 
       yield return typeParameter.ConstraintNullableAnnotations[i] ==
                    NullableAnnotation.Annotated
@@ -267,19 +263,13 @@ internal static class ReadOnlyTypeGeneratorUtil {
   public static IEnumerable<string>? GetNamespaceOfType(
       this ITypeSymbol typeSymbol,
       SemanticModel semanticModel,
-      TypeDeclarationSyntax syntax,
-      GeneratorUtilContext? context = null) {
+      TypeDeclarationSyntax syntax) {
     if (!typeSymbol.Exists()) {
       var typeName = typeSymbol.Name;
       var arity = typeSymbol.GetArity();
 
-      if (context?.KnownNamespaces.TryGetValue((typeName, arity),
-                                               out var knownNamespace) ??
-          false) {
-        return knownNamespace;
-      }
-
-      if (typeName.StartsWith(ReadOnlyTypeGeneratorUtil.PREFIX)) {
+      if (typeName.StartsWith(ReadOnlyTypeGeneratorUtil.PREFIX,
+                              StringComparison.Ordinal)) {
         var nameWithoutPrefix
             = typeName.Substring(ReadOnlyTypeGeneratorUtil.PREFIX.Length);
 
@@ -337,7 +327,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
         constMembers);
 
     var sb = new StringBuilder();
-    sb.Append("<");
+    sb.Append('<');
     for (var i = 0; i < typeParameters.Length; ++i) {
       if (i > 0) {
         sb.Append(", ");
@@ -354,11 +344,12 @@ internal static class ReadOnlyTypeGeneratorUtil {
             VarianceKind.In   => "in ",
             VarianceKind.Out  => "out ",
             VarianceKind.None => "",
+            _                 => "",
         })
         .Append(typeParameter.Name.EscapeKeyword());
     }
 
-    sb.Append(">");
+    sb.Append('>');
     return sb.ToString();
   }
 
@@ -372,7 +363,7 @@ internal static class ReadOnlyTypeGeneratorUtil {
     // diagnostic error
     var sb = new StringBuilder();
     if (symbol.IsCastNeeded(symbolForAttributeChecks)) {
-      sb.Append("(")
+      sb.Append('(')
         .Append(
             sourceSymbol
                 .GetQualifiedNameAndGenericsOrReadOnlyFromCurrentSymbol(

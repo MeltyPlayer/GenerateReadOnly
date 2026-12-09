@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
-using System.Threading;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -15,8 +14,6 @@ using NUnit.Framework;
 using readOnly.analyzer;
 using readOnly.util.asserts;
 
-#pragma warning disable CS8604
-
 
 namespace readOnly.generator;
 
@@ -25,7 +22,7 @@ internal static class ReadOnlyGeneratorTestUtil {
       CSharpCompilation
           .Create("test")
           .AddReferences(
-              ((string) AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))
+              ((string) AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
               .Split(Path.PathSeparator)
               .Select(path => MetadataReference.CreateFromFile(path)));
 
@@ -46,27 +43,8 @@ internal static class ReadOnlyGeneratorTestUtil {
 
   public static void AssertDiagnostics(
       string src,
-      params DiagnosticDescriptor[] expected) {
-    var actual = new List<DiagnosticDescriptor>();
-
-    foreach (var (namedTypeSymbol, declarationSyntax) in
-             ParseReadOnlyTypeCandidates(src, out var semanticModel)) {
-      var context = new SyntaxNodeAnalysisContext(
-          declarationSyntax,
-          semanticModel,
-          new AnalyzerOptions([]),
-          diagnostic => actual.Add(diagnostic.Descriptor),
-          _ => true,
-          CancellationToken.None);
-
-      GenerateReadOnlyAnalyzer.CheckType(
-          context,
-          declarationSyntax,
-          namedTypeSymbol);
-    }
-
-    CollectionAssert.AreEqual(expected, actual);
-  }
+      params DiagnosticDescriptor[] expected)
+    => AssertAnalyzerDiagnostics(src, expected);
 
   public static void AssertAnalyzerDiagnostics(
       string src,
@@ -104,19 +82,18 @@ internal static class ReadOnlyGeneratorTestUtil {
                Parent.Parent: AttributeSyntax
            })
            .Select(t => t.Parent?.Parent as AttributeSyntax)
+           .Where(attributeSyntax => attributeSyntax != null)
            .Select(attributeSyntax => {
                      var attributeListSyntax
                          = Asserts.AsA<AttributeListSyntax>(
-                             attributeSyntax.Parent);
+                             attributeSyntax!.Parent!);
                      var declarationSyntax
                          = Asserts.AsA<TypeDeclarationSyntax>(
-                             attributeListSyntax.Parent);
+                             attributeListSyntax.Parent!);
 
-                     var symbol
-                         = localSemanticModel.GetDeclaredSymbol(
-                             declarationSyntax);
-                     var namedTypeSymbol
-                         = symbol as INamedTypeSymbol;
+                     var namedTypeSymbol = Asserts.AsA<INamedTypeSymbol>(
+                         localSemanticModel.GetDeclaredSymbol(
+                             declarationSyntax)!);
 
                      return (namedTypeSymbol, declarationSyntax);
                    });

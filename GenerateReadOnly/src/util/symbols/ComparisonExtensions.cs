@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 
@@ -22,7 +23,9 @@ public static class ComparisonExtensions {
     int expectedArity = 0;
     var indexOfBacktick = expectedName.IndexOf('`');
     if (indexOfBacktick != -1) {
-      expectedArity = int.Parse(expectedName.Substring(indexOfBacktick + 1));
+      expectedArity = int.Parse(
+          expectedName.Substring(indexOfBacktick + 1),
+          CultureInfo.InvariantCulture);
       expectedName = expectedName.Substring(0, indexOfBacktick);
     }
 
@@ -34,12 +37,13 @@ public static class ComparisonExtensions {
   public static bool Implements(this ISymbol symbol,
                                 Type type,
                                 out INamedTypeSymbol matchingType) {
-    matchingType = symbol.Yield()
-                         .Concat((symbol as ITypeSymbol)?.AllInterfaces ??
-                                 Enumerable.Empty<ITypeSymbol>())
-                         .Concat(symbol.GetBaseTypes())
-                         .SingleOrDefault(symbol => symbol.IsType(type)) as
+    var match = symbol.Yield()
+                      .Concat((symbol as ITypeSymbol)?.AllInterfaces ??
+                              Enumerable.Empty<ITypeSymbol>())
+                      .Concat(symbol.GetBaseTypes())
+                      .SingleOrDefault(s => s.IsType(type)) as
         INamedTypeSymbol;
-    return matchingType != null;
+    matchingType = match!;
+    return match != null;
   }
 }

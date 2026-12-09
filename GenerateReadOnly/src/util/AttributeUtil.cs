@@ -22,7 +22,9 @@ public static class AttributeUtil {
       this AttributeData attributeData,
       Type attributeType,
       ISymbol attachedSymbol) {
-    var parameters = attributeData.AttributeConstructor.Parameters;
+    var parameters = attributeData.AttributeConstructor?.Parameters
+        ?? throw new InvalidOperationException(
+            $"Failed to resolve constructor parameters for {attributeType}");
 
     var constructor =
         attributeType.GetConstructors()
@@ -45,13 +47,14 @@ public static class AttributeUtil {
                                        return true;
                                      });
     if (constructor == null) {
-      throw new Exception($"Failed to find constructor for {attributeType}");
+      throw new InvalidOperationException(
+          $"Failed to find constructor for {attributeType}");
     }
 
     var attributeSyntax =
-        attributeData.ApplicationSyntaxReference.GetSyntax() as
+        attributeData.ApplicationSyntaxReference?.GetSyntax() as
             AttributeSyntax;
-    var argumentSyntaxList = attributeSyntax.ArgumentList?.Arguments;
+    var argumentSyntaxList = attributeSyntax?.ArgumentList?.Arguments;
     var argumentText = argumentSyntaxList?.Select(arg => arg.ToString())
                                          .ToArray();
 
@@ -66,7 +69,7 @@ public static class AttributeUtil {
     var arguments =
         attributeData
             .ConstructorArguments
-            .Select((a, i) => a.Value is string
+            .Select((a, i) => a.Value is string && argumentText != null && i < argumentText.Length
                         ? NameofUtil
                             .GetChainedAccessFromCallerArgumentExpression(
                                 parentType,

@@ -72,8 +72,9 @@ public static class NameofUtil {
     var textLength = text.Length;
     var lastChar = text[textLength - 1];
 
-    if (!text.StartsWith(nameofText) || lastChar != ')') {
-      outText = default;
+    if (!text.StartsWith(nameofText, StringComparison.Ordinal) ||
+        lastChar != ')') {
+      outText = default!;
       return false;
     }
 
@@ -81,25 +82,28 @@ public static class NameofUtil {
     outText = text.Substring(nameofLength, textLength - 1 - nameofLength);
 
     var thisAccessor = "this.";
-    if (outText.StartsWith(thisAccessor)) {
+    if (outText.StartsWith(thisAccessor, StringComparison.Ordinal)) {
       outText = outText.Substring(thisAccessor.Length);
       return true;
     }
 
     if (parent.Defined) {
       var nameAccessor = $"{parent.Name}.";
-      if (outText.StartsWith(nameAccessor)) {
+      if (outText.StartsWith(nameAccessor, StringComparison.Ordinal)) {
         outText = outText.Substring(nameAccessor.Length);
         return true;
       }
 
       var namespaceParts = parent.NamespaceParts;
-      for (var i = 0; i < namespaceParts.Length; i++) {
-        var partialNamespace = string.Join(".", namespaceParts.Skip(i));
-        var qualifiedNameAccessor = $"{partialNamespace}.{parent.Name}.";
-        if (outText.StartsWith(qualifiedNameAccessor)) {
-          outText = outText.Substring(qualifiedNameAccessor.Length);
-          return true;
+      if (namespaceParts != null) {
+        for (var i = 0; i < namespaceParts.Length; i++) {
+          var partialNamespace = string.Join(".", namespaceParts.Skip(i));
+          var qualifiedNameAccessor = $"{partialNamespace}.{parent.Name}.";
+          if (outText.StartsWith(qualifiedNameAccessor,
+                                 StringComparison.Ordinal)) {
+            outText = outText.Substring(qualifiedNameAccessor.Length);
+            return true;
+          }
         }
       }
     }

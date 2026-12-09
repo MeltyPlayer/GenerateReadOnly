@@ -9,7 +9,7 @@ using readOnly.analyzer;
 
 namespace readOnly.util.diagnostics;
 
-internal class DiagnosticReporter : IDiagnosticReporter {
+internal sealed class DiagnosticReporter : IDiagnosticReporter {
   private readonly ISymbol symbol_;
   private SyntaxNodeAnalysisContext? context_;
   private readonly List<Diagnostic> diagnostics_;
@@ -60,7 +60,8 @@ internal class DiagnosticReporter : IDiagnosticReporter {
         Diagnostic.Create(Rules.Exception,
                           this.symbol_.Locations.First(),
                           exception.Message,
-                          exception.StackTrace.Replace("\r\n", "")
+                          (exception.StackTrace ?? "")
+                                   .Replace("\r\n", "")
                                    .Replace("\n", "")));
 
   private void ReportDiagnosticImpl_(Diagnostic diagnostic) {
@@ -68,7 +69,7 @@ internal class DiagnosticReporter : IDiagnosticReporter {
     if (this.context_ != null) {
       this.context_?.ReportDiagnostic(diagnostic);
     } else {
-      this.unreportedDiagnostics_.Add(diagnostic);
+      (this.unreportedDiagnostics_ ??= []).Add(diagnostic);
     }
   }
 

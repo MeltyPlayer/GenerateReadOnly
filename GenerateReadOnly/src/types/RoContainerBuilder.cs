@@ -4,7 +4,6 @@ using System.Collections.Immutable;
 using System.Linq;
 
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 using readOnly.generator;
 using readOnly.util.symbols;
@@ -36,9 +35,7 @@ internal sealed class RoGeneratedTypeModel(
     = explicitImplementations;
 }
 
-internal sealed class RoContainerBuilder(
-    SemanticModel semanticModel,
-    TypeDeclarationSyntax syntax) {
+internal sealed class RoContainerBuilder {
   private readonly Dictionary<INamedTypeSymbol, RoGeneratedTypeModel> cache_
       = new(SymbolEqualityComparer.Default);
   private readonly HashSet<INamedTypeSymbol> visiting_
@@ -400,7 +397,7 @@ internal sealed class RoContainerBuilder(
     }
   }
 
-  private static IEnumerable<List<IRoMember>> BuildCollisionGroups_(
+  private static List<List<IRoMember>> BuildCollisionGroups_(
       IReadOnlyList<IRoMember> selfMembers,
       IReadOnlyList<IRoMember> inheritedMembers) {
     var exactGroups = new Dictionary<RoMemberSignature, List<IRoMember>>();
@@ -912,7 +909,7 @@ internal sealed class RoContainerBuilder(
     }
   }
 
-  private static IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>
+  private static Dictionary<ITypeParameterSymbol, ITypeSymbol>
       BuildTypeParameterMap_(
           INamedTypeSymbol openType,
           INamedTypeSymbol constructedType) {

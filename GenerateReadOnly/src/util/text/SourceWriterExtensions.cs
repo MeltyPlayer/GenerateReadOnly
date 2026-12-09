@@ -1,9 +1,11 @@
-﻿namespace readOnly.util.text;
+﻿using System;
+
+namespace readOnly.util.text;
 
 public static class SourceWriterExtensions {
   public static ISourceWriter EnterBlock(this ISourceWriter sw,
                                          string prefix = "") {
-    if (prefix.Length > 0 && !prefix.EndsWith(" ")) {
+    if (prefix.Length > 0 && !prefix.EndsWith(" ", StringComparison.Ordinal)) {
       prefix = $"{prefix} ";
     }
 

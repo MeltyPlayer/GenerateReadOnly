@@ -42,7 +42,7 @@ public static class SymbolTypeUtil {
       return sb;
     }
 
-    sb.Append("<");
+    sb.Append('<');
     for (var i = 0; i < typeParameters.Count; ++i) {
       if (i > 0) {
         sb.Append(", ");
@@ -52,7 +52,7 @@ public static class SymbolTypeUtil {
       sb.Append(typeParameter.Name.EscapeKeyword());
     }
 
-    sb.Append(">");
+    sb.Append('>');
 
     return sb;
   }
@@ -62,11 +62,11 @@ public static class SymbolTypeUtil {
       ITypeSymbol sourceSymbol,
       ITypeSymbol referencedSymbol,
       Func<ITypeSymbol, ISymbol?, string>? convertName = null,
-      Func<ITypeSymbol, IEnumerable<string>>? getNamespaceParts = null) {
+      Func<ITypeSymbol, IEnumerable<string>?>? getNamespaceParts = null) {
     if (referencedSymbol.IsGeneric(out var typeParameters,
                                    out var typeArguments) &&
         typeArguments.Length > 0) {
-      sb.Append("<");
+      sb.Append('<');
       for (var i = 0; i < typeArguments.Length; ++i) {
         if (i > 0) {
           sb.Append(", ");
@@ -80,7 +80,7 @@ public static class SymbolTypeUtil {
                       getNamespaceParts));
       }
 
-      sb.Append(">");
+      sb.Append('>');
     }
 
     return sb;
@@ -93,7 +93,7 @@ public static class SymbolTypeUtil {
     => sb.Append(typeSymbol.IsStatic ? "static " : "")
          .Append(SymbolTypeUtil.AccessibilityToModifier(
                      typeSymbol.DeclaredAccessibility))
-         .Append(" ")
+         .Append(' ')
          .Append(typeSymbol is { IsAbstract: true, TypeKind: TypeKind.Class }
                      ? "abstract "
                      : "")
@@ -103,7 +103,9 @@ public static class SymbolTypeUtil {
              TypeKind.Struct => typeSymbol.IsRecord
                  ? "record struct"
                  : "struct",
-             TypeKind.Interface => "interface"
+             TypeKind.Interface => "interface",
+             _                  => throw new ArgumentOutOfRangeException(
+                                       nameof(typeSymbol)),
          });
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -204,6 +206,8 @@ public static class SymbolTypeUtil {
           PrimitiveType.SINGLE  => "float",
           PrimitiveType.DOUBLE  => "double",
           PrimitiveType.CHAR    => "char",
+          _                     => throw new ArgumentOutOfRangeException(
+                                       nameof(referencedSymbol)),
       };
     }
 
@@ -240,7 +244,7 @@ public static class SymbolTypeUtil {
     var sb = new StringBuilder();
 
     if (referencedSymbol.IsTuple(out var tupleElements)) {
-      sb.Append("(");
+      sb.Append('(');
 
       var genericArguments = tupleElements.ToArray();
       for (var i = 0; i < genericArguments.Length; ++i) {
@@ -291,7 +295,7 @@ public static class SymbolTypeUtil {
     } else {
       bool allMatching = true;
       for (var i = 0;
-           i < Math.Min(currentNamespace.Length, referencedNamespace.Length);
+           i < Math.Min(currentNamespace!.Length, referencedNamespace!.Length);
            ++i) {
         if (currentNamespace[i] != referencedNamespace[i]) {
           allMatching = false;

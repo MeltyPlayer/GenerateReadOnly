@@ -9,20 +9,25 @@ public static class SymbolUtil {
   public static string GetUniqueNameForGenerator(this ISymbol symbol) {
     var sb = new StringBuilder();
 
-    var fullyQualifiedNamespace = symbol.GetFullyQualifiedNamespace();
-    if (fullyQualifiedNamespace != null) {
-      sb.Append(fullyQualifiedNamespace)
-        .Append(".");
+    var namespaceLabel = symbol.GetNamespaceBlockLabel();
+    if (namespaceLabel != null) {
+      sb.Append(namespaceLabel)
+        .Append('.');
+    } else {
+      sb.Append("global.");
     }
 
     var declaringTypes = symbol.GetDeclaringTypesDownward();
     foreach (var declaringType in declaringTypes) {
-      sb.Append(declaringType.Name)
-        .Append('.');
+      sb.Append(declaringType.Name);
+      if (declaringType.Arity > 0) {
+        sb.Append('_').Append(declaringType.Arity);
+      }
+      sb.Append('.');
     }
 
     sb.Append(symbol.Name)
-      .Append("_")
+      .Append('_')
       .Append(symbol.GetArity());
 
     return sb.ToString();

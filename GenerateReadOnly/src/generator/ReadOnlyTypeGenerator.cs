@@ -27,7 +27,7 @@ public class ReadOnlyTypeGenerator
       GenerateSourcesForNamedType(INamedTypeSymbol symbol,
                                   SemanticModel semanticModel,
                                   TypeDeclarationSyntax syntax) {
-    yield return ($"{symbol.GetUniqueNameForGenerator()}_readOnly.g",
+    yield return ($"{symbol.GetUniqueNameForGenerator()}_readOnly.g.cs",
                   GenerateSourceForNamedType(
                       symbol,
                       semanticModel,

@@ -524,25 +524,55 @@ public class ReadOnlyTypeGenerator
             semanticModel,
             syntax);
 
-        var argList = BuildArgumentListString_(
-            typeSymbol,
-            ifaceIndexer.Parameters,
-            targetIndexer.Parameters,
-            entry.CastParametersToTargetType,
-            semanticModel,
-            syntax);
-        var indexerAccess = $"this[{argList}]";
-        var getterExpr = ifaceIndexer.IsReadOnlyInterfaceMember
-            ? ConvertExpression_(
-                typeSymbol,
-                ifaceIndexer.TypeInfo,
-                indexerAccess,
-                semanticModel,
-                syntax,
-                ifaceIndexer.ReturnRefKind)
-            : (ifaceIndexer.ReturnRefKind != RefKind.None
-                ? $"ref {indexerAccess}"
-                : indexerAccess);
+        var isDictionaryReadOnlyIndexerWithCastKey =
+            !ifaceIndexer.HasSetter &&
+            ifaceIndexer.IsReadOnlyInterfaceMember &&
+            ifaceIndexer.UnderlyingSymbol.OriginalDefinition.ContainingType
+                .IsType(typeof(IReadOnlyDictionary<,>)) &&
+            ifaceIndexer.Parameters.Count == 1 &&
+            entry.CastParametersToTargetType.Length == 1 &&
+            entry.CastParametersToTargetType[0];
+
+        string getterExpr;
+        string indexerAccess;
+        if (isDictionaryReadOnlyIndexerWithCastKey) {
+          var keyParamName = ifaceIndexer.Parameters[0].Name.EscapeKeyword();
+          var targetKeyType = FormatRoType_(
+              typeSymbol,
+              targetIndexer.Parameters[0].Type,
+              semanticModel,
+              syntax);
+          indexerAccess = $"this[{keyParamName}]";
+          var valueExpr = ConvertExpression_(
+              typeSymbol,
+              ifaceIndexer.TypeInfo,
+              "this[__ro_k]",
+              semanticModel,
+              syntax,
+              ifaceIndexer.ReturnRefKind);
+          getterExpr =
+              $"{keyParamName} is {targetKeyType} __ro_k ? {valueExpr} : throw new global::System.Collections.Generic.KeyNotFoundException()";
+        } else {
+          var argList = BuildArgumentListString_(
+              typeSymbol,
+              ifaceIndexer.Parameters,
+              targetIndexer.Parameters,
+              entry.CastParametersToTargetType,
+              semanticModel,
+              syntax);
+          indexerAccess = $"this[{argList}]";
+          getterExpr = ifaceIndexer.IsReadOnlyInterfaceMember
+              ? ConvertExpression_(
+                  typeSymbol,
+                  ifaceIndexer.TypeInfo,
+                  indexerAccess,
+                  semanticModel,
+                  syntax,
+                  ifaceIndexer.ReturnRefKind)
+              : (ifaceIndexer.ReturnRefKind != RefKind.None
+                  ? $"ref {indexerAccess}"
+                  : indexerAccess);
+        }
 
         if (!ifaceIndexer.HasSetter) {
           sw.Write(" => ")

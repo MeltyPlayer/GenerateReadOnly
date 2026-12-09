@@ -518,6 +518,9 @@ internal class GenericDisambiguationAndFormattingTests {
             _ = roSet.Contains(v);
             IReadOnlyRoDictHost roDict = dict;
             _ = roDict.Count;
+            _ = roDict[k];
+            _ = roDict.Keys;
+            _ = roDict.Values;
             _ = roDict.ContainsKey(k);
             _ = roDict.TryGetValue(k, out _);
             IReadOnlyAsyncHost roAsync = asyncHost;
@@ -527,5 +530,85 @@ internal class GenericDisambiguationAndFormattingTests {
           }
         }
         """);
+  }
+
+  [Test]
+  public void TestReadOnlyDictionaryIndexerThrowsKeyNotFoundForForeignKey() {
+    const string src = """
+        using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        using System.Diagnostics.CodeAnalysis;
+        using readOnly;
+
+        namespace foo.bar;
+
+        [GenerateReadOnly]
+        public partial interface IKey {
+          string Name { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface IVal {
+          int X { get; set; }
+        }
+
+        [GenerateReadOnly]
+        public partial interface IRoDictHost : IReadOnlyDictionary<IKey, IVal> {
+          void Clear();
+        }
+
+        public sealed class ForeignReadOnlyKey(string name) : IReadOnlyKey {
+          public string Name { get; } = name;
+        }
+
+        public sealed class KeyImpl(string name) : IKey {
+          public string Name { get; set; } = name;
+        }
+
+        public sealed class ValImpl(int x) : IVal {
+          public int X { get; set; } = x;
+        }
+
+        public sealed class DictImpl : IRoDictHost {
+          private readonly Dictionary<IKey, IVal> dict_ = [];
+          public void Add(IKey k, IVal v) => this.dict_[k] = v;
+          public int Count => this.dict_.Count;
+          public IEnumerable<IKey> Keys => this.dict_.Keys;
+          public IEnumerable<IVal> Values => this.dict_.Values;
+          public IVal this[IKey key] => this.dict_[key];
+          public void Clear() {}
+          public bool ContainsKey(IKey key) => this.dict_.ContainsKey(key);
+          public bool TryGetValue(IKey key, [MaybeNullWhen(false)] out IVal value)
+            => this.dict_.TryGetValue(key, out value);
+          public IEnumerator<KeyValuePair<IKey, IVal>> GetEnumerator() => this.dict_.GetEnumerator();
+          IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
+        }
+
+        public static class DictRunner {
+          public static bool Verify() {
+            var dict = new DictImpl();
+            var k = new KeyImpl("a");
+            dict.Add(k, new ValImpl(42));
+            IReadOnlyRoDictHost ro = dict;
+            if (ro[k].X != 42 || ro.ContainsKey(new ForeignReadOnlyKey("a")) ||
+                ro.TryGetValue(new ForeignReadOnlyKey("a"), out _)) {
+              return false;
+            }
+            try {
+              _ = ro[new ForeignReadOnlyKey("a")];
+              return false;
+            } catch (KeyNotFoundException) {
+              return true;
+            }
+          }
+        }
+        """;
+
+    var result = ReadOnlyGeneratorTestUtil.CompileAndInvokeWithGenerated<bool>(
+        src,
+        "foo.bar.DictRunner",
+        "Verify");
+    Assert.IsTrue(result);
   }
 }

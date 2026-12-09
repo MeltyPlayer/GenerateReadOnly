@@ -84,6 +84,44 @@ internal static class ReadOnlyGeneratorTestUtil {
     return updatedDriver.GetRunResult();
   }
 
+  public static TResult CompileAndInvokeWithGenerated<TResult>(
+      string src,
+      string typeFullName,
+      string methodName) {
+    var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
+    var syntaxTree = CSharpSyntaxTree.ParseText(src, parseOptions);
+    var compilation = Compilation
+        .Clone()
+        .WithOptions(new CSharpCompilationOptions(
+                         OutputKind.DynamicallyLinkedLibrary,
+                         nullableContextOptions: NullableContextOptions.Enable))
+        .AddSyntaxTrees(syntaxTree);
+
+    var driver = CSharpGeneratorDriver.Create(
+        [new ReadOnlyTypeGenerator().AsSourceGenerator()],
+        parseOptions: parseOptions);
+    driver.RunGeneratorsAndUpdateCompilation(
+        compilation,
+        out var outputCompilation,
+        out var generatorDiagnostics);
+
+    var genErrors = generatorDiagnostics
+        .Where(d => d.Severity == DiagnosticSeverity.Error)
+        .ToArray();
+    Assert.IsEmpty(
+        genErrors,
+        "Generator errors:\n" +
+        string.Join("\n", genErrors.Select(d => d.ToString())));
+
+    using var ms = new MemoryStream();
+    var emitResult = outputCompilation.Emit(ms);
+    Assert.IsTrue(emitResult.Success, string.Join("\n", emitResult.Diagnostics));
+    ms.Position = 0;
+    var asm = System.Reflection.Assembly.Load(ms.ToArray());
+    var type = asm.GetType(typeFullName)!;
+    return (TResult) type.GetMethod(methodName)!.Invoke(null, null)!;
+  }
+
   public static void AssertGeneratedAndCompiles(
       string src,
       params string[] expected) {

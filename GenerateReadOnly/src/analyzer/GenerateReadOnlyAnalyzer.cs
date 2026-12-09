@@ -194,6 +194,39 @@ public class GenerateReadOnlyAnalyzer : DiagnosticAnalyzer {
               conversion.SourceTypeName ?? returnType.ToDisplayString(),
               conversion.TargetTypeName ?? returnType.ToDisplayString());
         }
+
+        if (member is IMethodSymbol constMethod) {
+          foreach (var param in constMethod.Parameters) {
+            if (param.RefKind != RefKind.Out ||
+                param.Type is ITypeParameterSymbol) {
+              continue;
+            }
+
+            var paramConversion = ReadOnlyConversionBuilder.BuildConversion(
+                symbol,
+                param,
+                param.Type,
+                "_",
+                context.SemanticModel,
+                syntax);
+            if (paramConversion.HasError) {
+              var reportTarget =
+                  SymbolEqualityComparer.Default.Equals(
+                      constMethod.ContainingType,
+                      symbol) &&
+                  param.Locations.Any(l => l.IsInSource)
+                      ? param
+                      : (ISymbol) symbol;
+              Rules.ReportDiagnostic(
+                  context,
+                  reportTarget,
+                  Rules.UnsafeReadOnlyCast,
+                  param.Name,
+                  paramConversion.SourceTypeName ?? param.Type.ToDisplayString(),
+                  paramConversion.TargetTypeName ?? param.Type.ToDisplayString());
+            }
+          }
+        }
       }
     } catch (Exception exception) {
       if (Debugger.IsAttached) {

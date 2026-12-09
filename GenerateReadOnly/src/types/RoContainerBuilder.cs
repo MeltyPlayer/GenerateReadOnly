@@ -1005,13 +1005,16 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
       bool isReadOnlyInterface,
       bool isConstMember) {
     var makeParamConst = false;
+    var keepMutable = HasKeepMutableType_(parameter.Type, parameter) ||
+                      HasKeepMutableType_(originalParameter.Type, originalParameter);
     if (isReadOnlyInterface &&
+        !keepMutable &&
         parameter.Type is not ITypeParameterSymbol &&
-        originalParameter.Type is ITypeParameterSymbol origTp &&
-        SymbolEqualityComparer.Default.Equals(
-            origTp.ContainingSymbol,
-            declaringContainer.OriginalDefinition) &&
-        !origTp.HasAttribute<KeepMutableTypeAttribute>()) {
+        (parameter.RefKind == RefKind.Out ||
+         (originalParameter.Type is ITypeParameterSymbol origTp &&
+          SymbolEqualityComparer.Default.Equals(
+              origTp.ContainingSymbol,
+              declaringContainer.OriginalDefinition)))) {
       makeParamConst = true;
     }
 
@@ -1338,9 +1341,11 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
       IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol> map,
       bool keepTypeParamTypesMutable = false) {
     var origType = parameter.Type.TypeSymbol;
-    var subType = this.SubstituteType_(origType, map);
-    var makeConst = parameter.Type.MakeConst;
+    ITypeSymbol subType;
+    bool makeConst;
     if (origType is ITypeParameterSymbol origTp) {
+      subType = this.SubstituteType_(origType, map);
+      makeConst = parameter.Type.MakeConst;
       if (keepTypeParamTypesMutable ||
           HasKeepMutableType_(origTp, parameter.Type.SymbolForAttributeChecks)) {
         makeConst = false;
@@ -1349,6 +1354,13 @@ internal sealed class RoContainerBuilder(Compilation? compilation = null) {
                  subType is not ITypeParameterSymbol) {
         makeConst = true;
       }
+    } else {
+      (subType, makeConst) = this.SubstituteTypeWithConst_(
+          origType,
+          parameter.Type.MakeConst,
+          parameter.Type.SymbolForAttributeChecks,
+          map,
+          keepTypeParamTypesMutable);
     }
 
     return new RoParameterInfo(

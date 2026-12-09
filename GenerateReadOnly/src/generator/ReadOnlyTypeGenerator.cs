@@ -611,9 +611,15 @@ public class ReadOnlyTypeGenerator
             .WriteLine(";");
         } else {
           var isVoid = ifaceMethod.ReturnTypeInfo.TypeSymbol.IsType(typeof(void));
+          var isByRef = ifaceMethod.ReturnRefKind != RefKind.None;
           sw.EnterBlock(" ");
           if (isVoid) {
             sw.Write(callExpr).WriteLine(";");
+          } else if (isByRef) {
+            var refVarModifier = ifaceMethod.ReturnRefKind == RefKind.Ref
+                ? "ref var __ro_ret = "
+                : "ref readonly var __ro_ret = ";
+            sw.Write(refVarModifier).Write(returnExpr).WriteLine(";");
           } else {
             sw.Write("var __ro_ret = ").Write(returnExpr).WriteLine(";");
           }
@@ -631,7 +637,7 @@ public class ReadOnlyTypeGenerator
           }
 
           if (!isVoid) {
-            sw.WriteLine("return __ro_ret;");
+            sw.WriteLine(isByRef ? "return ref __ro_ret;" : "return __ro_ret;");
           }
 
           sw.ExitBlock();
